@@ -18,9 +18,33 @@ _LISTING_TAG_LABELS = frozenset(
     {"no", "size", "price", "style", "color", "colour", "qty", "quantity", "cost", "mfg", "sku", "cat", "dept", "pcs"}
 )
 _GROUPING_PLACEHOLDER_RE = re.compile(r"^\s*estate grouping\s*(\(\s*\d+\s*items?\s*\))?\s*$", re.I)
-_PLACEHOLDER_LISTING_TITLES = frozenset(
-    {"", "estate lot", "estate grouping", "estate catalog item", "estate item"}
+UNIDENTIFIED_ITEM_TITLE = "Unidentified item"
+UNIDENTIFIED_ITEM_DESCRIPTION = (
+    "These photos do not show a clear sellable item. Review the pictures before posting."
 )
+
+_PLACEHOLDER_LISTING_TITLES = frozenset(
+    {
+        "",
+        "estate lot",
+        "estate grouping",
+        "estate catalog item",
+        "estate item",
+        UNIDENTIFIED_ITEM_TITLE.lower(),
+    }
+)
+
+
+def unidentified_item_prompt_clause() -> str:
+    """Used when the photos are not a recognizable product (a pet, a screenshot, GPS, and so on)."""
+    return (
+        "If the photos do not show a recognizable sellable item — a pet, a screenshot, "
+        "a GPS or photo-location screen, or no readable product — "
+        f'set the title to exactly "{UNIDENTIFIED_ITEM_TITLE}" and the description to '
+        f'"{UNIDENTIFIED_ITEM_DESCRIPTION}" '
+        "Do not invent merchandise, and do not reuse an example product from these instructions. "
+        "A phone, tablet, or TV that is itself the item is still that device, not the picture on its screen.\n"
+    )
 
 
 def listing_quality_issue(

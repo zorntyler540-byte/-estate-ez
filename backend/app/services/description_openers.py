@@ -532,6 +532,10 @@ def maybe_rewrite_description_opener(
         enabled = bool(settings.description_opener_rewrite)
     if not enabled or not original.strip():
         return original
+    from app.core.lotting import UNIDENTIFIED_ITEM_TITLE
+
+    if (title or "").strip().casefold() == UNIDENTIFIED_ITEM_TITLE.casefold():
+        return original
     try:
         return _rewrite_description_opener(
             original,

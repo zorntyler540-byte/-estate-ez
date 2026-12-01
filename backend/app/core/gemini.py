@@ -34,6 +34,7 @@ from app.core.lotting import (
     sanitize_description_unknowns,
     sku_digits,
     tape_marking_canonical,
+    unidentified_item_prompt_clause,
 )
 from app.services.image_preprocess import prepare_gemini_image_file
 
@@ -182,7 +183,8 @@ SYSTEM_INSTRUCTION = (
     "verbatim tag into **labels_and_tags**.\n\n"
     "### VISIBLE SUBJECT ONLY:\n"
     "- Describe only what is **clearly visible**. Do not invent objects, animals, or catalog-category words.\n"
-    "- Use **flower frog** only for a visible flower-arranging frog / pin holder — a bird on a branch with a cup is a "
+    "- " + unidentified_item_prompt_clause()
+    + "- Use **flower frog** only for a visible flower-arranging frog / pin holder — a bird on a branch with a cup is a "
     "bird figurine or posy vase, not a frog. If the ceramic form is uncertain, use a neutral term.\n"
     "- **Device screens are not the merchandise:** catalog the phone, tablet, monitor, or TV itself — never the on-screen picture.\n\n"
     "### TITLE + VOICE:\n"
@@ -240,6 +242,7 @@ SYSTEM_INSTRUCTION = (
     "- Do not invent headcounts when coins overlap, sit in piles, or spill from rolls.\n"
     "- Name dates you can actually see (coin faces, envelopes, cards) — never invent years. If types are unclear, "
     "say assorted U.S. coinage.\n"
+    "- Name a series or mint product only when that name is readable on the piece or the packaging.\n"
     "- Coins in map slots or album pages are part of that product, not separate items.\n\n"
     "### SPECIFICATION LINES:\n"
     "- Only these labels: **Brand:**, **Condition note:** (at most one combined sentence), **Size / tags:** (apparel/shoes/bags), "
