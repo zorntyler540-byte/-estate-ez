@@ -18,6 +18,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
+from app.core.lotting import unidentified_item_prompt_clause
 from app.services.description_openers import description_opener_prompt_clause
 from app.services.listing_titles import auction_title_order_clause
 from pipeline.gemini_schema import fully_audited_manifest_gemini_schema, pydantic_model_to_gemini_schema
@@ -1012,6 +1013,8 @@ BRAND_AUDIT_SYSTEM = (
     "When a yellow measuring tape, metal ruler, or yardstick is visibly measuring the item(s), ensure "
     "final_specification_lines include **Dimensions:** or **Measurement:** with legible reads (~ inches). "
     "Never invent brands or details not visible in the images or triage OCR. "
+    + unidentified_item_prompt_clause()
+    + " "
     "Do not use redundant **Pair of** when the object type is already plural (Sculptures, Knives, Figurines…). "
     "Leave confirmed_brand empty when no readable maker mark exists on any frame — do not guess. "
     "Liz & Co / Liz Claiborne costume marks are not Tiffany & Co. "
@@ -1041,9 +1044,10 @@ PRO_AUTHOR_DESCRIPTION_GUIDANCE = (
 PRO_AUTHOR_SPECIALTY_GUIDANCE = (
     "\n20. **Coins / medals / numismatic lots:** Prefer denominations and types you can verify over exact "
     "headcounts when coins overlap, sit in piles, spill from rolls, or accumulate across photos — wrong totals "
-    "create unhappy buyers. Say what is clearly packaged (e.g. '2003 U.S. Mint uncirculated sets (P and D sleeves)', "
-    "'1999-2008 State Quarters collector map', 'group of loose Sacagawea dollars') rather than 'exactly 47 coins' "
+    "create unhappy buyers. Describe the packaged units you can see rather than an exact headcount "
     "unless every piece is fully visible and countable.\n"
+    "Name a series, mint product, or year only when that text or date is readable on the packaging or the coins. "
+    "If the series or year is not readable, say 'assorted U.S. coinage' and describe the holder you can see.\n"
     "List dates whenever they are legible (envelope year, map range, coin faces, dealer cards). Mixed unreadable "
     "dates may be a ~range or a list of observed years only — never invent years. Name identifiable denominations "
     "(cents, nickels, dimes, quarters, halves, dollars, foreign/commemorative when visible). If too mixed, say "
@@ -1057,11 +1061,9 @@ PRO_AUTHOR_SPECIALTY_GUIDANCE = (
     "merged images, list every legible date and type so the listing names all cents, not only the first frame. "
     "If a Condition note quotes the card's letter grade (e.g. Very Good (VG)), do not add a second conflicting grade.\n"
     "**Map / folder / album:** coins in map slots or binder pages are part of that product — do not list them as "
-    "separate verified_inventory items unless they are loose outside the map. Use the printed product name "
-    "(collector's map / folder) — do not relabel a State Quarters map as a vague commemorative folder. "
-    "One continuous overview in the description — do not tack on a second sentence spotlighting a single date/state coin. "
-    "For map + mint-set lots, use broad U.S. Mint / State Quarters wording — do not lock the listing to one quarter "
-    "obverse unless that coin is the entire lot.\n"
+    "separate verified_inventory items unless they are loose outside the map. Use the printed name on the map or folder. "
+    "One continuous overview in the description — do not tack on a second sentence spotlighting a single coin. "
+    "Do not lock the listing to one coin obverse unless that coin is the entire lot.\n"
     "21. **Ceramics & pottery marks:** Czechoslovakia origin forbids Royal Bonn brand and Germany origin — mutually exclusive. "
     "CM-R or CMHR = C.M. Hutschenreuther ownership; never Carl-Moritz Reichenbach. "
     "Star mark = Haas & Czjzek (Schlaggenwald). Shield mark = utilitarian Schlaggenwald. "

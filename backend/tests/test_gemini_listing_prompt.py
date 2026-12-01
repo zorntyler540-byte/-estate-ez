@@ -54,6 +54,7 @@ def test_flash_listing_must_keep_rules_present() -> None:
         "estate lot tape",
         "box ITEM#",
         "50 words",
+        "Unidentified item",
         "This is a",
         "handsome",
         "Brass/bronze",
@@ -90,3 +91,16 @@ def test_pro_author_keeps_coin_and_ceramic_guidance() -> None:
     assert "Ditmar-Urbach" in g
     assert "Czechoslovakia" in g
     assert "never invent years" in g
+
+
+def test_prompts_drop_one_time_state_quarters_script() -> None:
+    """A one-time State Quarters example was being copied onto photos that are not coins."""
+    from pipeline.pipeline import BRAND_AUDIT_SYSTEM
+
+    g = PRO_AUTHOR_SPECIALTY_GUIDANCE + SYSTEM_INSTRUCTION + BRAND_AUDIT_SYSTEM
+    assert "State Quarters" not in g
+    assert "2003 U.S. Mint uncirculated sets" not in g
+    assert "1999-2008 State Quarters collector map" not in g
+    assert "use broad U.S. Mint / State Quarters wording" not in g
+    assert "Unidentified item" in SYSTEM_INSTRUCTION
+    assert "Unidentified item" in BRAND_AUDIT_SYSTEM

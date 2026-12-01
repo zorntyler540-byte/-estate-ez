@@ -23,6 +23,9 @@ def test_flags_placeholder_titles() -> None:
     assert listing_quality_issue("Estate grouping (2 items)", "x") == "placeholder_title"
     assert listing_quality_issue("Estate item (ITEM_2)", "x") == "placeholder_title"
     assert listing_quality_issue("", "x") == "placeholder_title"
+    assert listing_quality_issue("Unidentified item", "These photos do not show a clear sellable item.") == (
+        "placeholder_title"
+    )
 
 
 def test_good_listings_are_not_flagged() -> None:
