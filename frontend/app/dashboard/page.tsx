@@ -30,6 +30,7 @@ import { ClientSaleAccess } from "../../components/ClientSaleAccess";
 import { SaleCoverPhotos } from "../../components/SaleCoverPhotos";
 import { SaleReservePrice } from "../../components/SaleReservePrice";
 import { SaleStandardDescription } from "../../components/SaleStandardDescription";
+import { selectedLotsForRegenerate } from "../../lib/regenerateSelection";
 import { appendStandardDescription } from "../../lib/standardDescription";
 import { MoveLotsToSale } from "../../components/MoveLotsToSale";
 import { UploadSortPreview } from "../../components/UploadSortPreview";
@@ -1513,6 +1514,32 @@ function lotEligibleForCtSellerPost(lot: Lot): boolean {
   );
 }
 
+/** Row checkbox: any lot with photos can be checked. Post still skips ones that are not eligible. */
+function lotSelectCheckboxMeta(lot: Lot): { disabled: boolean; label: string; title: string } {
+  const name = lot.sku || "lot";
+  if ((lot.photo_count || 0) < 1) {
+    return {
+      disabled: true,
+      label: `${name} has no photos`,
+      title: "This lot has no photos to regenerate"
+    };
+  }
+  if (lotEligibleForCtSellerPost(lot)) {
+    return {
+      disabled: false,
+      label: `Select ${name}`,
+      title: "Select to post to CT Seller or regenerate AI"
+    };
+  }
+  return {
+    disabled: false,
+    label: `Select ${name} to regenerate AI`,
+    title: lot.ctseller_item_id
+      ? "Select to regenerate AI. Already posted, so Post to CT Seller skips it."
+      : "Select to regenerate AI. Needs a SKU and title before it can be posted."
+  };
+}
+
 function lotStatusBadgeVariant(lot: Lot): "positive" | "warning" | "info" | "neutral" {
   const outcome = lotCtBidsOutcome(lot);
   if (outcome === "sold") return "positive";
@@ -2408,8 +2435,10 @@ export default function DashboardPage() {
   const [ctSellerBulkMsg, setCtSellerBulkMsg] = useState("");
   const [ctSellerBulkErr, setCtSellerBulkErr] = useState("");
   const [ctSellerLotErrors, setCtSellerLotErrors] = useState<Record<string, { sku: string; message: string }>>({});
-  /** Lots checked for selective CT Seller post (empty = post all unposted). */
+  /** Lots checked in the table. Post uses this when any are checked; Regenerate AI always does. */
   const [ctSellerPostSelected, setCtSellerPostSelected] = useState<Set<string>>(() => new Set());
+  const [aiRegenBusy, setAiRegenBusy] = useState(false);
+  const aiRegenRunRef = useRef(0);
   const [facebookConfigured, setFacebookConfigured] = useState(false);
   const [facebookLotIds, setFacebookLotIds] = useState<string[] | null>(null);
   const [pendingMoveLotIds, setPendingMoveLotIds] = useState<string[] | null>(null);
@@ -2728,6 +2757,14 @@ export default function DashboardPage() {
     }
     return [...rows].sort((a, b) => compareLotsForSort(a, b, lotsSortKey, lotsSortDir, ctSellerRemoteSales));
   }, [lots, lotPostedSaleFilter, pickedCtBidsSaleId, lotsSortKey, lotsSortDir, ctSellerRemoteSales]);
+  const regenerateTargets = useMemo(
+    () => selectedLotsForRegenerate(visibleLots, ctSellerPostSelected),
+    [visibleLots, ctSellerPostSelected]
+  );
+  const checkedLotsOnPage = useMemo(
+    () => lots.filter((lot) => ctSellerPostSelected.has(lot.id)),
+    [lots, ctSellerPostSelected]
+  );
   const groupLotsBySkuPrefix =
     (lotPostedSaleFilter === "sold" || lotPostedSaleFilter === "unsold") && lotsSortKey === "sku";
   const skuPrefixCounts = useMemo(() => {
@@ -6496,6 +6533,95 @@ export default function DashboardPage() {
     setCtSellerPostSelected(checked ? new Set(ctSellerEligibleIds) : new Set());
   }
 
+  async function regenerateSelectedLots() {
+    if (!token || !selectedSaleId || aiRegenBusy || selectedSaleClosed) return;
+    const { run, skippedNoPhotos } = selectedLotsForRegenerate(visibleLots, ctSellerPostSelected);
+    if (run.length < 1) {
+      addToast(
+        skippedNoPhotos.length
+          ? "The checked lots have no photos, so AI was not run."
+          : "Check the lots to regenerate. This does not run on the whole page.",
+        "error"
+      );
+      return;
+    }
+    const n = run.length;
+    const skipNote = skippedNoPhotos.length
+      ? `\n\n${skippedNoPhotos.length} checked lot${skippedNoPhotos.length === 1 ? "" : "s"} with no photos will be skipped.`
+      : "";
+    if (
+      !window.confirm(
+        `Regenerate AI for ${n} checked lot${n === 1 ? "" : "s"}?\n\nTitle, description, and specs are rewritten from each lot's photos. The SKU stays as it is. Lots you did not check are not run. Listings already on CT Seller are not changed there.${skipNote}`
+      )
+    ) {
+      return;
+    }
+    const runId = aiRegenRunRef.current + 1;
+    aiRegenRunRef.current = runId;
+    setAiRegenBusy(true);
+    const started: string[] = [];
+    const startFailures: string[] = [];
+    try {
+      for (const lot of run) {
+        if (aiRegenRunRef.current !== runId) return;
+        const label = (lot.sku || "").trim() || "Lot";
+        try {
+          await apiFetch(`/lots/${encodeURIComponent(lot.id)}/ai-regenerate`, token, {
+            method: "POST",
+            body: JSON.stringify({ preserve_sku: true })
+          });
+          started.push(lot.id);
+        } catch (e) {
+          startFailures.push(`${label}: ${e instanceof Error ? e.message : "could not start"}`);
+        }
+      }
+      if (!started.length) {
+        addToast(startFailures[0] || "AI regenerate did not start.", "error");
+        return;
+      }
+      addToast(
+        `AI is rewriting ${started.length} selected lot${started.length === 1 ? "" : "s"}.${
+          startFailures.length ? ` ${startFailures.length} could not start.` : ""
+        }`,
+        startFailures.length ? "error" : "info"
+      );
+      const pending = new Set(started);
+      const finishErrors: string[] = [];
+      const deadline = Date.now() + 12 * 60 * 1000;
+      while (pending.size > 0 && Date.now() < deadline && aiRegenRunRef.current === runId) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (aiRegenRunRef.current !== runId) return;
+        for (const id of [...pending]) {
+          try {
+            const row = (await apiFetch(`/lots/${encodeURIComponent(id)}`, token)) as Lot & {
+              ai_regenerating?: boolean;
+              ai_regenerate_error?: string | null;
+            };
+            if (row.ai_regenerating) continue;
+            pending.delete(id);
+            if (row.ai_regenerate_error) finishErrors.push(`${row.sku || "Lot"}: ${row.ai_regenerate_error}`);
+          } catch {
+            /* keep polling this lot */
+          }
+        }
+      }
+      if (aiRegenRunRef.current !== runId) return;
+      setDataReloadNonce((x) => x + 1);
+      if (pending.size > 0) {
+        addToast("AI is still running on some lots. Refresh in a minute to see the new titles.", "info");
+      } else if (finishErrors.length) {
+        addToast(finishErrors.slice(0, 2).join(" "), "error");
+      } else {
+        addToast(
+          `AI finished on ${started.length} selected lot${started.length === 1 ? "" : "s"}.`,
+          "success"
+        );
+      }
+    } finally {
+      if (aiRegenRunRef.current === runId) setAiRegenBusy(false);
+    }
+  }
+
   async function refreshPostedCtBidsSales() {
     if (!token || !selectedSaleId) return;
     setCtSellerPostedRefreshBusy(true);
@@ -6590,7 +6716,12 @@ export default function DashboardPage() {
       return;
     }
     const selectedIds = ctSellerEligibleIds.filter((id) => ctSellerPostSelected.has(id));
-    const useSelection = selectedIds.length > 0;
+    const anyChecked = checkedLotsOnPage.length > 0;
+    const useSelection = anyChecked;
+    if (useSelection && selectedIds.length < 1) {
+      setCtSellerBulkErr("Checked lots are not eligible to post (need SKU + title, and not already posted).");
+      return;
+    }
     const targetCount = useSelection ? selectedIds.length : ctSellerUnpostedEligible;
     if (targetCount < 1) {
       setCtSellerBulkErr(
@@ -8724,7 +8855,9 @@ export default function DashboardPage() {
         </p>
         <p className="ct-upload-intro ct-dash-lots__intro">
           Open <strong>Details</strong> to edit listing copy, photos, and SKU for each lot. Check rows to
-          post a subset to CT Seller, or leave none checked to post all unposted. Use{" "}
+          post a subset to CT Seller, or leave none checked to post all unposted.{" "}
+          <strong>Regenerate AI</strong> rewrites only the lots you checked — it does not run on the
+          rest of the page. Use{" "}
           <strong>Move</strong> to send a lot to another sale. SKU-tape photos stay in the catalog and
           are not uploaded to CT Bids. Sold / not sold follows CT Seller after you tap{" "}
           <strong>Check CT Bids sales</strong>.
@@ -8965,11 +9098,15 @@ export default function DashboardPage() {
               !selectedSaleId ||
               selectedSaleClosed ||
               !ctSellerPickId ||
-              (ctSellerSelectedCount < 1 && ctSellerUnpostedEligible < 1)
+              (checkedLotsOnPage.length > 0
+                ? ctSellerSelectedCount < 1
+                : ctSellerUnpostedEligible < 1)
             }
             title={
               !ctSellerRemoteSales.length
                 ? "No CT Seller auctions loaded — refresh, or connect on Account if you have not yet"
+                : checkedLotsOnPage.length > 0 && ctSellerSelectedCount < 1
+                  ? "Checked lots are already posted or missing a SKU and title"
                 : ctSellerSelectedCount > 0
                   ? `Post ${ctSellerSelectedCount} selected lot(s)`
                   : ctSellerUnpostedEligible < 1
@@ -8979,9 +9116,37 @@ export default function DashboardPage() {
           >
             {ctSellerBulkBusy
               ? "Posting to CT Seller…"
-              : ctSellerSelectedCount > 0
-                ? `Post selected to CT Seller (${ctSellerSelectedCount})`
+              : checkedLotsOnPage.length > 0
+                ? ctSellerSelectedCount > 0
+                  ? `Post selected to CT Seller (${ctSellerSelectedCount})`
+                  : "Post selected to CT Seller"
                 : `Post unposted to CT Seller (${ctSellerUnpostedEligible})`}
+          </button>
+          <button
+            type="button"
+            className="ct-btn"
+            onClick={() => void regenerateSelectedLots()}
+            disabled={
+              aiRegenBusy ||
+              ctSellerBulkBusy ||
+              !token ||
+              !selectedSaleId ||
+              selectedSaleClosed ||
+              regenerateTargets.run.length < 1
+            }
+            title={
+              selectedSaleClosed
+                ? "This sale is closed"
+                : regenerateTargets.run.length < 1
+                  ? "Check the lots to rewrite. This button does not run on the whole page."
+                  : `Rewrite title, description, and specs for ${regenerateTargets.run.length} checked lot(s). SKU stays. Unchecked lots are not run.`
+            }
+          >
+            {aiRegenBusy
+              ? "Regenerating AI…"
+              : regenerateTargets.run.length > 0
+                ? `Regenerate AI (${regenerateTargets.run.length})`
+                : "Regenerate AI"}
           </button>
           {facebookConfigured && isAccountOwner ? (
             <button
@@ -8999,8 +9164,8 @@ export default function DashboardPage() {
               disabled={busyProcessing || !selectedSaleId || selectedSaleClosed}
               title="Draft Facebook Page posts for the checked lots. Nothing is sent until you approve each caption."
             >
-              {ctSellerSelectedCount > 0
-                ? `Post selected to Facebook Page (${ctSellerSelectedCount})`
+              {checkedLotsOnPage.length > 0
+                ? `Post selected to Facebook Page (${checkedLotsOnPage.length})`
                 : "Post selected to Facebook Page"}
             </button>
           ) : null}
@@ -9185,22 +9350,10 @@ export default function DashboardPage() {
                 <input
                   type="checkbox"
                   checked={ctSellerPostSelected.has(lot.id)}
-                  disabled={!lotEligibleForCtSellerPost(lot) || ctSellerBulkBusy}
+                  disabled={lotSelectCheckboxMeta(lot).disabled || ctSellerBulkBusy || aiRegenBusy}
                   onChange={(e) => toggleCtSellerPostSelect(lot.id, e.target.checked)}
-                  aria-label={
-                    lot.ctseller_item_id
-                      ? `Already posted to CT Seller (${lot.sku || "lot"})`
-                      : `Select ${lot.sku || "lot"} for CT Seller post`
-                  }
-                  title={
-                    lot.ctseller_item_id
-                      ? "Already posted"
-                      : lot.audience_hold
-                        ? "Held from CT Seller posting"
-                        : lotEligibleForCtSellerPost(lot)
-                          ? "Select to post to CT Seller"
-                          : "Needs SKU and title before posting"
-                  }
+                  aria-label={lotSelectCheckboxMeta(lot).label}
+                  title={lotSelectCheckboxMeta(lot).title}
                 />
               </div>
               <div className="ct-lot-mobile-card__thumb">
@@ -9408,22 +9561,10 @@ export default function DashboardPage() {
                 <input
                   type="checkbox"
                   checked={ctSellerPostSelected.has(lot.id)}
-                  disabled={!lotEligibleForCtSellerPost(lot) || ctSellerBulkBusy}
+                  disabled={lotSelectCheckboxMeta(lot).disabled || ctSellerBulkBusy || aiRegenBusy}
                   onChange={(e) => toggleCtSellerPostSelect(lot.id, e.target.checked)}
-                  aria-label={
-                    lot.ctseller_item_id
-                      ? `Already posted to CT Seller (${lot.sku || "lot"})`
-                      : `Select ${lot.sku || "lot"} for CT Seller post`
-                  }
-                  title={
-                    lot.ctseller_item_id
-                      ? "Already posted"
-                      : lot.audience_hold
-                        ? "Held from CT Seller posting"
-                        : lotEligibleForCtSellerPost(lot)
-                          ? "Select to post to CT Seller"
-                          : "Needs SKU and title before posting"
-                  }
+                  aria-label={lotSelectCheckboxMeta(lot).label}
+                  title={lotSelectCheckboxMeta(lot).title}
                 />
               </td>
               <td className="ct-table__photo">
