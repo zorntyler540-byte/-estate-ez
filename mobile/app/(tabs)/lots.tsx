@@ -13,6 +13,8 @@ import { Text, TextInput } from "@/components/AppText";
 
 import { StableUriImage } from "@/components/StableUriImage";
 import { useAuth } from "@/context/AuthContext";
+import { useSyncActions } from "@/context/SyncContext";
+import { promptAddLotPhotos } from "@/lib/addLotPhotos";
 import { getSaleHeroBackground, listLots, listSaleLotCoverUrls, startSaleHeroBackground } from "@/lib/api";
 import {
   LOTS_MAX_PAGES,
@@ -42,6 +44,7 @@ function lotSubtitle(lot: Lot): string {
 
 export default function LotsScreen() {
   const { token, selectedSaleId, selectedSaleName } = useAuth();
+  const { requestUpload } = useSyncActions();
   const [lots, setLots] = useState<Lot[]>([]);
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -53,6 +56,7 @@ export default function LotsScreen() {
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroLive, setHeroLive] = useState(false);
   const [heroNote, setHeroNote] = useState("");
+  const [rollBusy, setRollBusy] = useState(false);
   const heroStartRef = useRef(false);
   const lastLoadAtRef = useRef(0);
   const lastSignatureRef = useRef("");
@@ -260,7 +264,7 @@ export default function LotsScreen() {
       <Text style={styles.saleName}>{selectedSaleName || "Selected sale"}</Text>
       <Text style={styles.lead}>
         {lots.length
-          ? `${lots.length} listing${lots.length === 1 ? "" : "s"} on the server. Add photos if you forgot a shot.`
+          ? `${lots.length} listing${lots.length === 1 ? "" : "s"} on the server. Add photos from the camera or the camera roll if you forgot a shot.`
           : "Listings appear here after capture uploads finish processing."}
       </Text>
       <View style={styles.heroRow}>
@@ -295,6 +299,7 @@ export default function LotsScreen() {
         </Pressable>
       </View>
       {heroNote ? <Text style={styles.heroNote}>{heroNote}</Text> : null}
+      {rollBusy ? <Text style={styles.heroNote}>Copying photos from the camera roll…</Text> : null}
 
       <TextInput
         style={styles.search}
@@ -378,20 +383,24 @@ export default function LotsScreen() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Add photos to ${item.sku?.trim() || "this lot"}`}
-                  style={styles.addBtn}
+                  accessibilityState={{ disabled: rollBusy, busy: rollBusy }}
+                  style={[styles.addBtn, rollBusy && styles.heroGoBusy]}
+                  disabled={rollBusy}
                   onPress={() =>
-                    router.push({
-                      pathname: "/capture-session",
-                      params: {
-                        appendLotId: item.id,
-                        ...(item.sale_id ? { appendSaleId: item.sale_id } : {}),
-                        appendExistingCount: String(item.photo_count || 0),
-                        ...(item.sku?.trim() ? { appendSku: item.sku.trim() } : {}),
-                        ...(item.auction_title?.trim()
-                          ? { appendTitle: item.auction_title.trim().slice(0, 80) }
-                          : {})
-                      }
-                    })
+                    promptAddLotPhotos(
+                      {
+                        lotId: item.id,
+                        saleId: item.sale_id || selectedSaleId || "",
+                        saleName:
+                          item.sale_id && selectedSaleId && item.sale_id !== selectedSaleId
+                            ? null
+                            : selectedSaleName,
+                        existingPhotoCount: item.photo_count || 0,
+                        sku: item.sku,
+                        title: item.auction_title
+                      },
+                      { requestUpload, onBusy: setRollBusy }
+                    )
                   }
                 >
                   <Text style={styles.addBtnText}>Add{"\n"}photos</Text>

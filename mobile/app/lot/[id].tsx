@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -16,6 +16,8 @@ import { Text } from "@/components/AppText";
 import { ZoomablePreview } from "@/components/ZoomablePreview";
 
 import { useAuth } from "@/context/AuthContext";
+import { useSyncActions } from "@/context/SyncContext";
+import { promptAddLotPhotos } from "@/lib/addLotPhotos";
 
 import {
   getLot,
@@ -172,8 +174,10 @@ function LotPhotoPreviewModal({
 
 export default function LotDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { token } = useAuth();
+  const { token, selectedSaleId, selectedSaleName } = useAuth();
+  const { requestUpload } = useSyncActions();
   const [lot, setLot] = useState<Lot | null>(null);
+  const [rollBusy, setRollBusy] = useState(false);
   const [photos, setPhotos] = useState<LotPhoto[]>([]);
   const [videos, setVideos] = useState<LotVideo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -341,27 +345,34 @@ export default function LotDetailScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add photos or video to this lot"
-              style={styles.addPhotosBtn}
+              accessibilityState={{ disabled: rollBusy, busy: rollBusy }}
+              style={[styles.addPhotosBtn, rollBusy && { opacity: 0.7 }]}
+              disabled={rollBusy}
               onPress={() =>
-                router.push({
-                  pathname: "/capture-session",
-                  params: {
-                    appendLotId: lot.id,
-                    ...(lot.sale_id ? { appendSaleId: lot.sale_id } : {}),
-                    appendExistingCount: String(photos.length || lot.photo_count || 0),
-                    ...(lot.sku?.trim() ? { appendSku: lot.sku.trim() } : {}),
-                    ...(lot.auction_title?.trim()
-                      ? { appendTitle: lot.auction_title.trim().slice(0, 80) }
-                      : {})
-                  }
-                })
+                promptAddLotPhotos(
+                  {
+                    lotId: lot.id,
+                    saleId: lot.sale_id || selectedSaleId || "",
+                    saleName:
+                      lot.sale_id && selectedSaleId && lot.sale_id !== selectedSaleId
+                        ? null
+                        : selectedSaleName,
+                    existingPhotoCount: photos.length || lot.photo_count || 0,
+                    sku: lot.sku,
+                    title: lot.auction_title
+                  },
+                  { requestUpload, onBusy: setRollBusy }
+                )
               }
             >
-              <Text style={styles.addPhotosBtnText}>Add photos or video</Text>
+              <Text style={styles.addPhotosBtnText}>
+                {rollBusy ? "Copying photos…" : "Add photos or video"}
+              </Text>
             </Pressable>
             <Text style={styles.addPhotosHint}>
-              Opens the camera. Still photos attach to the listing (max 40). Videos stay with the
-              lot and go to CT Seller when the lot is posted (max 8, 45 seconds).
+              Take photos or choose from the camera roll. Still photos attach to the listing (max
+              40). Videos are recorded in the camera and go to CT Seller when the lot is posted
+              (max 8, 45 seconds).
             </Text>
           </>
         ) : null}

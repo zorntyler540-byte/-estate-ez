@@ -5,6 +5,7 @@ import {
   importCapturedAt,
   orderPicks,
   parseExifDate,
+  photosThatFitOnLot,
   planImportGroups,
   skuSequence,
   type ImportPick
@@ -96,5 +97,11 @@ assert(skuSequence("nope", 2) === null, "sku needs a number");
 
 assert(importCapturedAt(pick(0, T0), 3, 99) === T0, "exif time wins");
 assert(importCapturedAt(pick(0, null), 3, 1000) === 1003, "fallback keeps order");
+
+assert(photosThatFitOnLot(0, 0, 3).take === 3 && photosThatFitOnLot(0, 0, 3).overCap === 0, "empty lot takes the pick");
+assert(photosThatFitOnLot(39, 0, 5).take === 1 && photosThatFitOnLot(39, 0, 5).overCap === 4, "one slot left");
+assert(photosThatFitOnLot(38, 2, 5).take === 0 && photosThatFitOnLot(38, 2, 5).overCap === 5, "pending shots fill the cap");
+assert(photosThatFitOnLot(-4, -1, 2).take === 2, "negative counts count as empty");
+assert(photosThatFitOnLot(10, 0, 0).overCap === 0, "nothing picked");
 
 console.log("importGroups selftest ok");
