@@ -15,34 +15,50 @@ from app.models import Lot, Photo, Sale
 from app.services.sale_zip_export import pick_lot_hero_photo
 from app.services.thumbnail_image import thumbnail_jpeg_bytes
 
-PAGE_W, PAGE_H = 1275, 1650  # ~8.5x11 at 150 dpi
+# Letter page at 150 dpi. One point is 150/72 ≈ 2.08 pixels.
+PAGE_W, PAGE_H = 1275, 1650
 MARGIN = 48
-THUMB = 168
-ROW_H = 196
+# Page title ~21pt, SKU ~19pt, lot title ~15pt, description ~13pt.
+# The previous sheet used 15px body type (~7pt), which is too small to read.
+FONT_TITLE = 44
+FONT_META = 24
+FONT_SKU = 40
+FONT_HEAD = 32
+FONT_BODY = 28
+TITLE_LINES = 2
+BODY_LINES = 5
 GAP = 12
-HEADER_H = 92
+_LEADING = 4
+
+_FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
 
-def _font(size: int, *, bold: bool = False) -> ImageFont.ImageFont:
-    names = (
-        ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf")
-        if bold
-        else ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
-    )
-    roots = (
+def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont:
+    """Scalable face shipped with the app. A missing face must not fall back to Pillow's tiny bitmap font."""
+    bundled_name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    candidates = [_FONT_DIR / bundled_name]
+    system_roots = (
         Path("/usr/share/fonts/truetype/dejavu"),
         Path("/usr/share/fonts/truetype/liberation"),
         Path("/usr/share/fonts/truetype/freefont"),
     )
-    for root in roots:
-        for name in names:
-            path = root / name
-            if path.is_file():
-                try:
-                    return ImageFont.truetype(str(path), size)
-                except OSError:
-                    continue
-    return ImageFont.load_default()
+    system_names = (
+        ("DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf")
+        if bold
+        else ("DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf")
+    )
+    for root in system_roots:
+        for name in system_names:
+            candidates.append(root / name)
+    for path in candidates:
+        if path.is_file():
+            return ImageFont.truetype(str(path), size)
+    raise RuntimeError("Inventory sheet font is missing (expected DejaVu Sans)")
+
+
+def _step(font: ImageFont.ImageFont) -> int:
+    ascent, descent = font.getmetrics()
+    return int(ascent + descent + _LEADING)
 
 
 def _plain(text: str | None) -> str:
@@ -94,21 +110,21 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w
     return lines[:max_lines]
 
 
-def _load_thumb(photo: Photo | None) -> Image.Image:
-    blank = Image.new("RGB", (THUMB, THUMB), (38, 38, 42))
+def _load_thumb(photo: Photo | None, size: int) -> Image.Image:
+    blank = Image.new("RGB", (size, size), (38, 38, 42))
     if photo is None:
         return blank
     try:
         src = resolve_catalog_storage_path(photo.storage_path)
-        raw = thumbnail_jpeg_bytes(src, THUMB)
+        raw = thumbnail_jpeg_bytes(src, size)
         im = Image.open(io.BytesIO(raw))
         im = ImageOps.exif_transpose(im)
         if im.mode != "RGB":
             im = im.convert("RGB")
-        im.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
-        canvas = Image.new("RGB", (THUMB, THUMB), (24, 24, 27))
-        x = (THUMB - im.size[0]) // 2
-        y = (THUMB - im.size[1]) // 2
+        im.thumbnail((size, size), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGB", (size, size), (24, 24, 27))
+        x = (size - im.size[0]) // 2
+        y = (size - im.size[1]) // 2
         canvas.paste(im, (x, y))
         return canvas
     except Exception:
@@ -118,6 +134,10 @@ def _load_thumb(photo: Photo | None) -> Image.Image:
 def _sku_sort_key(lot: Lot) -> tuple:
     sku = (lot.sku or "").strip()
     return (sku.upper() == "", sku.upper(), lot.created_at or "")
+
+
+def _row_height(font_sku: ImageFont.ImageFont, font_head: ImageFont.ImageFont, font_body: ImageFont.ImageFont) -> int:
+    return _step(font_sku) + TITLE_LINES * _step(font_head) + BODY_LINES * _step(font_body) + 12
 
 
 def build_sale_inventory_pdf(
@@ -143,25 +163,29 @@ def build_sale_inventory_pdf(
             if photo.lot_id:
                 photos_by_lot[photo.lot_id].append(photo)
 
-    font_title = _font(28, bold=True)
-    font_meta = _font(16)
-    font_sku = _font(22, bold=True)
-    font_head = _font(18, bold=True)
-    font_body = _font(15)
+    font_title = _font(FONT_TITLE, bold=True)
+    font_meta = _font(FONT_META)
+    font_sku = _font(FONT_SKU, bold=True)
+    font_head = _font(FONT_HEAD, bold=True)
+    font_body = _font(FONT_BODY)
+    row_h = _row_height(font_sku, font_head, font_body)
+    thumb_size = min(300, row_h - 16)
 
     pages: list[Image.Image] = []
     page = Image.new("RGB", (PAGE_W, PAGE_H), (255, 255, 255))
     draw = ImageDraw.Draw(page)
     sale_name = (sale.name or "Sale").strip() or "Sale"
-    draw.text((MARGIN, 28), sale_name, font=font_title, fill=(20, 20, 22))
+    header_y = 32
+    draw.text((MARGIN, header_y), sale_name, font=font_title, fill=(20, 20, 22))
+    header_y += _step(font_title)
     draw.text(
-        (MARGIN, 64),
+        (MARGIN, header_y),
         f"Inventory sheet · {len(lots)} lot{'s' if len(lots) != 1 else ''} · SKU, photo, description",
         font=font_meta,
         fill=(80, 80, 86),
     )
-    y = HEADER_H
-    text_x = MARGIN + THUMB + 18
+    y = header_y + _step(font_meta) + 10
+    text_x = MARGIN + thumb_size + 20
     text_w = PAGE_W - MARGIN - text_x
 
     def flush() -> None:
@@ -176,26 +200,30 @@ def build_sale_inventory_pdf(
         pages.append(page)
     else:
         for lot in lots:
-            if y + ROW_H > PAGE_H - MARGIN:
+            if y + row_h > PAGE_H - MARGIN:
                 flush()
             hero = pick_lot_hero_photo(photos_by_lot.get(lot.id, []))
-            thumb = _load_thumb(hero)
-            page.paste(thumb, (MARGIN, y))
+            thumb = _load_thumb(hero, thumb_size)
+            thumb_y = y + max(0, (row_h - thumb_size) // 2)
+            page.paste(thumb, (MARGIN, thumb_y))
             sku = (lot.sku or "").strip() or "—"
             title = _plain(lot.auction_title) or "—"
             desc = _plain(lot.professional_description)
-            draw.text((text_x, y), sku, font=font_sku, fill=(16, 16, 18))
-            title_lines = _wrap(draw, title, font_head, text_w, 2)
-            ty = y + 28
+            ty = y
+            draw.text((text_x, ty), sku, font=font_sku, fill=(16, 16, 18))
+            ty += _step(font_sku)
+            title_lines = _wrap(draw, title, font_head, text_w, TITLE_LINES)
             for line in title_lines:
                 draw.text((text_x, ty), line, font=font_head, fill=(32, 32, 36))
-                ty += 22
-            body_lines = _wrap(draw, desc, font_body, text_w, 5) if desc else ["No description."]
+                ty += _step(font_head)
+            # Keep the description block aligned when a title is short.
+            ty += (TITLE_LINES - len(title_lines)) * _step(font_head)
+            body_lines = _wrap(draw, desc, font_body, text_w, BODY_LINES) if desc else ["No description."]
             for line in body_lines:
                 draw.text((text_x, ty), line, font=font_body, fill=(55, 55, 60))
-                ty += 18
-            draw.line((MARGIN, y + ROW_H - 8, PAGE_W - MARGIN, y + ROW_H - 8), fill=(220, 220, 224), width=1)
-            y += ROW_H + GAP
+                ty += _step(font_body)
+            draw.line((MARGIN, y + row_h - 4, PAGE_W - MARGIN, y + row_h - 4), fill=(220, 220, 224), width=2)
+            y += row_h + GAP
         pages.append(page)
 
     out = io.BytesIO()
