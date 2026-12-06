@@ -224,6 +224,7 @@ services with separate, ephemeral disks**. Non-obvious rules that keep uploads f
   cannot be destinations. Posted CT Seller items are not edited — staff still fix
   those on seller.ctbids.com if needed. Dashboard **Move** and the lot Details
   **Sale** panel both call this. Do not Resend-all after a move.
+- **Lot detail uses its own Back button.** The native header back button ignores taps on iOS 26 (`react-native-screens` 4.16) because the tab shell hides its header. `HeaderBackButton` calls `router.back()` instead. Do not switch the lot screen back to the native button without upgrading screens.
 - **Lots tab Add photos can use the camera roll.** The Lots row, the lot page, and Queue “add photos” on a website listing ask Take photos or Choose from Photos. Camera-roll picks copy into the same append draft as the camera (`append-<draft>-NN`, max 40 including photos already on the lot and unsent shots on the phone) and Sync uploads them to that lot. They do not start a new catalog job. Video is still recorded in the camera only.
 - **Camera-roll import makes ordinary single-lot drafts.** Capture tab → **Import from Photos**
   (`app/import-photos.tsx`) uses the system picker (`expo-image-picker`, already in the native

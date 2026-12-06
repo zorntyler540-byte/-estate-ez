@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { Text } from "@/components/AppText";
 
+import { HeaderBackButton } from "@/components/HeaderBackButton";
 import { ZoomablePreview } from "@/components/ZoomablePreview";
 
 import { useAuth } from "@/context/AuthContext";
@@ -234,7 +235,14 @@ export default function LotDetailScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: lot?.sku?.trim() || "Lot" }} />
+      <Stack.Screen
+        options={{
+          title: lot?.sku?.trim() || "Lot",
+          // Keep our button when the title updates. The native one ignores taps on iOS 26.
+          headerBackVisible: false,
+          headerLeft: () => <HeaderBackButton />
+        }}
+      />
       <ScrollView style={styles.root} contentContainerStyle={styles.content}>
         {loading && !lot ? (
           <ActivityIndicator style={{ marginTop: 32 }} color={theme.primary} />
