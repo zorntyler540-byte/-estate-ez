@@ -9,6 +9,17 @@ from app.auth import get_current_user
 from app.db import Base, get_db
 from app.main import app
 from app.models import Account, Lot, Photo, Sale, User
+from app.services.inventory_pdf import FONT_BODY, FONT_SKU, _font
+
+
+def test_inventory_sheet_type_is_readable() -> None:
+    """Printed sheet body stays at least 12pt (25px at 150 dpi). SKU is larger."""
+    body = _font(FONT_BODY)
+    sku = _font(FONT_SKU, bold=True)
+    assert body.size >= 25
+    assert sku.size >= 36
+    box = body.getbbox("Ag")
+    assert box[3] - box[1] >= 22
 
 
 def test_inventory_pdf_includes_sku_and_pdf_header(tmp_path) -> None:
