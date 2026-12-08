@@ -17,17 +17,17 @@ from app.services.thumbnail_image import thumbnail_jpeg_bytes
 
 # Letter page at 150 dpi. One point is 150/72 ≈ 2.08 pixels.
 PAGE_W, PAGE_H = 1275, 1650
-MARGIN = 48
-# Page title ~21pt, SKU ~19pt, lot title ~15pt, description ~13pt.
-# The previous sheet used 15px body type (~7pt), which is too small to read.
-FONT_TITLE = 44
-FONT_META = 24
-FONT_SKU = 40
-FONT_HEAD = 32
-FONT_BODY = 28
+MARGIN = 40
+# Five lots fill one page. SKU ~18pt, lot title ~14pt, description ~12.5pt.
+LOTS_PER_PAGE = 5
+FONT_TITLE = 40
+FONT_META = 22
+FONT_SKU = 38
+FONT_HEAD = 30
+FONT_BODY = 26
 TITLE_LINES = 2
-BODY_LINES = 5
-GAP = 12
+BODY_LINES = 4
+GAP = 8
 _LEADING = 4
 
 _FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
@@ -169,14 +169,15 @@ def build_sale_inventory_pdf(
     font_head = _font(FONT_HEAD, bold=True)
     font_body = _font(FONT_BODY)
     row_h = _row_height(font_sku, font_head, font_body)
-    thumb_size = min(300, row_h - 16)
+    thumb_size = row_h - 12
 
     pages: list[Image.Image] = []
     page = Image.new("RGB", (PAGE_W, PAGE_H), (255, 255, 255))
     draw = ImageDraw.Draw(page)
     sale_name = (sale.name or "Sale").strip() or "Sale"
-    header_y = 32
-    draw.text((MARGIN, header_y), sale_name, font=font_title, fill=(20, 20, 22))
+    header_y = 28
+    name_lines = _wrap(draw, sale_name, font_title, PAGE_W - 2 * MARGIN, 1)
+    draw.text((MARGIN, header_y), name_lines[0] if name_lines else "Sale", font=font_title, fill=(20, 20, 22))
     header_y += _step(font_title)
     draw.text(
         (MARGIN, header_y),
@@ -184,23 +185,25 @@ def build_sale_inventory_pdf(
         font=font_meta,
         fill=(80, 80, 86),
     )
-    y = header_y + _step(font_meta) + 10
-    text_x = MARGIN + thumb_size + 20
+    y = header_y + _step(font_meta) + 8
+    text_x = MARGIN + thumb_size + 16
     text_w = PAGE_W - MARGIN - text_x
+    on_page = 0
 
     def flush() -> None:
-        nonlocal page, draw, y
+        nonlocal page, draw, y, on_page
         pages.append(page)
         page = Image.new("RGB", (PAGE_W, PAGE_H), (255, 255, 255))
         draw = ImageDraw.Draw(page)
         y = MARGIN
+        on_page = 0
 
     if not lots:
         draw.text((MARGIN, y + 12), "No lots in this sale.", font=font_body, fill=(80, 80, 86))
         pages.append(page)
     else:
         for lot in lots:
-            if y + row_h > PAGE_H - MARGIN:
+            if on_page >= LOTS_PER_PAGE or y + row_h > PAGE_H - MARGIN:
                 flush()
             hero = pick_lot_hero_photo(photos_by_lot.get(lot.id, []))
             thumb = _load_thumb(hero, thumb_size)
@@ -224,6 +227,7 @@ def build_sale_inventory_pdf(
                 ty += _step(font_body)
             draw.line((MARGIN, y + row_h - 4, PAGE_W - MARGIN, y + row_h - 4), fill=(220, 220, 224), width=2)
             y += row_h + GAP
+            on_page += 1
         pages.append(page)
 
     out = io.BytesIO()
