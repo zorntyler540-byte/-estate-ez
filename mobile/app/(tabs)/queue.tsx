@@ -23,6 +23,7 @@ import {
   queueRowView
 } from "@/lib/queue/queueStatus";
 import { useAuth } from "@/context/AuthContext";
+import { promptAddLotPhotos } from "@/lib/addLotPhotos";
 import { useSales } from "@/context/SalesContext";
 import {
   useConnectionStatus,
@@ -80,7 +81,7 @@ function formatQueueSyncMessage(result: SyncResult, online: boolean | null): str
 }
 
 export default function QueueScreen() {
-  const { token, selectedSaleId, signedInRole } = useAuth();
+  const { token, selectedSaleId, selectedSaleName, signedInRole } = useAuth();
   const clientLogin = (signedInRole || "").toLowerCase() === "client";
   const { getSaleName } = useSales();
   const { syncing, lastMessage } = useSyncStatus();
@@ -188,23 +189,25 @@ export default function QueueScreen() {
     });
   }
 
-  function openAppendCamera(
+  function openAppendPhotos(
     lotId: string,
     photoCount: number,
     sku?: string | null,
     title?: string | null,
     saleId?: string | null
   ) {
-    router.push({
-      pathname: "/capture-session",
-      params: {
-        appendLotId: lotId,
-        appendExistingCount: String(photoCount || 0),
-        ...(saleId ? { appendSaleId: saleId } : {}),
-        ...(sku?.trim() ? { appendSku: sku.trim() } : {}),
-        ...(title?.trim() ? { appendTitle: title.trim().slice(0, 80) } : {})
-      }
-    });
+    const sale = saleId || selectedSaleId || "";
+    promptAddLotPhotos(
+      {
+        lotId,
+        saleId: sale,
+        saleName: sale && sale === selectedSaleId ? selectedSaleName : getSaleName(sale, null),
+        existingPhotoCount: photoCount || 0,
+        sku,
+        title
+      },
+      { requestUpload }
+    );
   }
 
   async function addPhotosToLot(item: DraftRow) {
@@ -282,13 +285,13 @@ export default function QueueScreen() {
             { text: "Cancel", style: "cancel" },
             {
               text: "Add photos",
-              onPress: () => openAppendCamera(lotId, photoCount, sku, title, item.sale_id)
+              onPress: () => openAppendPhotos(lotId, photoCount, sku, title, item.sale_id)
             }
           ]
         );
         return;
       }
-      openAppendCamera(picked.lotId, photoCount, sku, title, item.sale_id);
+      openAppendPhotos(picked.lotId, photoCount, sku, title, item.sale_id);
     } catch (e) {
       setMessage("");
       Alert.alert("Could not add photos", e instanceof Error ? e.message : "Try the Lots tab.");
