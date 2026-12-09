@@ -244,7 +244,7 @@ def test_watcher_ctseller_connect_and_mfa_routes_are_open(tmp_path, monkeypatch)
         monkeypatch.setattr(
             CTSellerClient,
             "verify_mfa",
-            lambda self, token, otp: CTSellerTokens(access_token="aaa.bbb.ccc", refresh_token="r"),
+            lambda self, token, otp, **kwargs: CTSellerTokens(access_token="aaa.bbb.ccc", refresh_token="r"),
         )
         verified = client.post(
             "/integrations/ctseller/mfa/verify",

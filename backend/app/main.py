@@ -3452,7 +3452,12 @@ def ctseller_mfa_verify(
         raise HTTPException(status_code=404, detail="Account not found")
     client = CTSellerClient()
     try:
-        tokens = client.verify_mfa(payload.mfa_token, payload.otp)
+        tokens = client.verify_mfa(
+            payload.mfa_token,
+            payload.otp,
+            username=payload.username,
+            password=payload.password,
+        )
     except CTSellerError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "That code was not accepted") from exc
     _save_ctseller_login(account, payload.username, payload.password, tokens)

@@ -7,12 +7,7 @@ import { AppShell } from "../../components/AppShell";
 import { ShellActions } from "../../components/ShellActions";
 import { useWhatsNew } from "../../components/WhatsNew";
 import { apiFetch } from "../../lib/api";
-import {
-  cancelCtSellerLoginWindow,
-  ctSellerNeedsPasscode,
-  reserveCtSellerLoginWindow,
-  revealCtSellerLogin
-} from "../../lib/ctSellerLogin";
+import { ctSellerNeedsPasscode, revealCtSellerLogin } from "../../lib/ctSellerLogin";
 import { isWatcherPlan, rememberAccountAccess } from "../../lib/plans";
 import { accountRoleLabel, isClientRole } from "../../lib/roles";
 
@@ -267,7 +262,6 @@ export default function AccountPage() {
     setCtSellerErr("");
     setCtSellerMsg("");
     setCtSellerOfferBrowser(false);
-    const passcodeTab = reserveCtSellerLoginWindow();
     let handedOff = false;
     try {
       const res = (await apiFetch("/integrations/ctseller/credentials", token, {
@@ -291,17 +285,13 @@ export default function AccountPage() {
         setCtSellerOtp("");
         setCtSellerOfferBrowser(true);
         setCtSellerConnected(false);
-        const opened = revealCtSellerLogin(passcodeTab);
         setCtSellerMsg(
-          opened
-            ? "CT Seller needs a one-time passcode. Their page is open in a new tab so you can finish it there. Enter the code below too, so this site stays connected."
-            : "CT Seller needs a one-time passcode. Pop-ups were blocked — use Open CT Seller to finish it on their page, and enter the code below so this site stays connected."
+          "Password worked. Check your email for the 6-digit code, then type it below."
         );
         handedOff = true;
         void sendCtSellerCode(res.mfa_token, "email");
         return;
       }
-      cancelCtSellerLoginWindow(passcodeTab);
       setCtSellerMfaToken("");
       setCtSellerConnected(Boolean(res.connected));
       setCtSellerUsername((res.username || ctSellerUserInput).trim());
@@ -312,8 +302,6 @@ export default function AccountPage() {
       const needsPasscode = ctSellerNeedsPasscode(msg);
       setCtSellerErr(msg);
       setCtSellerOfferBrowser(needsPasscode);
-      if (needsPasscode) revealCtSellerLogin(passcodeTab);
-      else cancelCtSellerLoginWindow(passcodeTab);
     } finally {
       if (!handedOff) setCtSellerBusy(false);
     }
@@ -884,8 +872,8 @@ export default function AccountPage() {
         <p className="ct-lead" style={{ marginTop: 0, marginBottom: "0.55rem", fontSize: "0.95rem" }}>
           Connect seller.ctbids.com once so the dashboard can post lots for you. We store the
           password encrypted and refresh the CT Seller session automatically — you should not need
-          to reconnect unless they change your password. If they ask for a one-time passcode, we
-          open seller.ctbids.com so you can finish it there. Owners only.
+          to reconnect unless they change your password. If they ask for a one-time code,
+          type it here the same way the Auction Watcher does for CT Bids. Owners only.
         </p>
         {ctSellerMsg ? <div className="ct-banner ct-banner--success">{ctSellerMsg}</div> : null}
         {ctSellerErr ? <div className="ct-banner ct-banner--error">{ctSellerErr}</div> : null}
@@ -957,8 +945,7 @@ export default function AccountPage() {
                 <p className="ct-muted" style={{ marginTop: 0 }}>
                   {ctSellerMfaEmail ? `Code can go to ${ctSellerMfaEmail}. ` : ""}
                   {ctSellerMfaMobile ? `Text can go to ${ctSellerMfaMobile}. ` : ""}
-                  Their sign-in page opens so you can finish the passcode there. Enter the same code
-                  below so this site stays connected.
+                  Type the 6-digit code below, then Verify code. Email the code or Text the code if it does not arrive.
                 </p>
                 <div className="ct-row ct-row--gap-lg" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
                   <input
@@ -1002,7 +989,7 @@ export default function AccountPage() {
               </>
             ) : (
               <p className="ct-muted" style={{ marginTop: 0 }}>
-                CT Seller asked for a passcode. Open their page, finish it there, then try Connect again.
+                CT Seller asked for a passcode. Click Connect again and enter the code on this page.
               </p>
             )}
             <button type="button" className="ct-btn" style={{ marginTop: "0.75rem" }} onClick={openCtSellerSite}>

@@ -144,11 +144,53 @@ def _btoa(s: str) -> str:
     return base64.b64encode(s.encode("latin-1", errors="replace")).decode("ascii")
 
 
-# Seller password login can return an mfatoken. The code itself is sent and
-# checked on the CTBids MFA routes the seller sign-in already uses.
-MFA_SEND_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/otp/send"
-MFA_VERIFY_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/verify"
-MFA_RESEND_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/otp/resend"
+def _otp_channel(channel: str) -> str:
+    kind = (channel or "").strip().lower()
+    if kind in {"email", "mail"}:
+        return "email"
+    if kind in {"call", "phone"}:
+        return "call"
+    return "sms"
+
+
+def _estate_ez_device_details() -> dict[str, Any]:
+    """Stable device description so CT Seller can remember this server login."""
+    return {
+        "browser": "Chrome",
+        "browserVersion": "131.0.0.0",
+        "userAgent": _SELLER_BROWSER_HEADERS["User-Agent"],
+        "os": "Windows",
+        "deviceType": "Desktop/Laptop",
+        "minScreenDim": 800,
+        "platform": "Win32",
+        "language": "en-US",
+        "languages": ["en-US", "en"],
+        "timezone": "America/Los_Angeles",
+        "cookieEnabled": True,
+    }
+
+
+def _session_expired_message(message: str) -> str:
+    text = (message or "").strip()
+    lowered = text.lower()
+    if "session expired" in lowered or "session is invalid" in lowered or "invalid session" in lowered:
+        return (
+            "That CT Seller code expired. Click Connect again and enter the new code on this page. "
+            "Signing in on the CT Seller tab does not connect Estate-EZ."
+        )
+    return text or "That code was not accepted."
+
+
+# Seller password login can return an mfatoken. The seller site sends and checks
+# the code on sellerapi, then signs in again with that token. The older buyer
+# routes are only a fallback.
+SELLER_MFA_API = "https://sellerapi.ctbids.com/services/api/v1"
+MFA_SEND_URL = f"{SELLER_MFA_API}/user/mfa/otp/send"
+MFA_VERIFY_URL = f"{SELLER_MFA_API}/user/mfa/verify"
+MFA_RESEND_URL = f"{SELLER_MFA_API}/user/mfa/otp/resend"
+LEGACY_MFA_SEND_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/otp/send"
+LEGACY_MFA_VERIFY_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/verify"
+LEGACY_MFA_RESEND_URL = "https://api.ctbids.com/services/api/v1/buyer/user/mfa/otp/resend"
 CT_SELLER_SITE = "https://seller.ctbids.com/"
 
 
@@ -156,7 +198,9 @@ class CTSellerMfaRequired(CTSellerError):
     """Password was accepted. CT Seller wants an email or text code."""
 
     def __init__(self, mfa_token: str, *, email: str = "", mobile: str = "") -> None:
-        super().__init__("CT Seller needs a one-time code.")
+        super().__init__(
+            "Password worked. CT Seller needs a one-time code. Open Account and enter the code there."
+        )
         self.mfa_token = (mfa_token or "").strip()
         self.email = (email or "").strip()
         self.mobile = (mobile or "").strip()
@@ -379,14 +423,18 @@ class CTSellerClient:
         token = (mfa_token or "").strip()
         if not token:
             raise CTSellerError("Sign in again — the one-time-code session expired.")
-        url = MFA_RESEND_URL if resend else MFA_SEND_URL
-        kind = "email" if (channel or "").strip().lower() in {"email", "mail"} else "sms"
-        tried = [kind, "mobile"] if kind == "sms" else [kind]
+        otpvia = _otp_channel(channel)
+        primary = MFA_RESEND_URL if resend else MFA_SEND_URL
+        legacy = LEGACY_MFA_RESEND_URL if resend else LEGACY_MFA_SEND_URL
+        attempts = [
+            (primary, {"data": {"mfatoken": token, "otpvia": otpvia}}),
+            (legacy, {"data": {"mfatoken": token, "type": "email" if otpvia == "email" else "sms"}}),
+        ]
         last = "Could not send the code."
-        for type_val in tried:
+        for url, payload in attempts:
             resp = self.session.post(
                 url,
-                data=json.dumps({"data": {"mfatoken": token, "type": type_val}}),
+                data=json.dumps(payload),
                 headers={"Content-Type": "application/json"},
                 timeout=self.timeout,
             )
@@ -398,31 +446,32 @@ class CTSellerClient:
                 body = {}
             if resp.status_code < 400 and str(body.get("status") or "").lower() != "failed":
                 return
-            last = _coerce_message(body.get("message")) or last
-            if "invalid" in last.lower() and "type" in last.lower():
-                continue
-            if resp.status_code < 400:
-                continue
-            if "CBMFA" in json.dumps(body):
-                break
+            last = _session_expired_message(_coerce_message(body.get("message")) or last)
         raise CTSellerError(last)
 
-    def verify_mfa(self, mfa_token: str, otp: str) -> CTSellerTokens:
+    def verify_mfa(
+        self,
+        mfa_token: str,
+        otp: str,
+        *,
+        username: str = "",
+        password: str = "",
+        keep_logged_in: bool = True,
+    ) -> CTSellerTokens:
         token = (mfa_token or "").strip()
-        code = "".join(ch for ch in (otp or "") if ch.isalnum())
+        code = "".join(ch for ch in (otp or "") if ch.isdigit())
         if not token:
             raise CTSellerError("Sign in again — the one-time-code session expired.")
         if len(code) < 4:
             raise CTSellerError("Enter the code CT Seller sent.")
-        payloads = [
-            {"data": {"mfatoken": token, "otp": code, "isTrustedMode": True}},
-            {"data": {"mfatoken": token, "otp": code}},
-            {"data": {"mfatoken": token, "code": code, "isTrustedMode": True}},
+        attempts = [
+            (MFA_VERIFY_URL, {"data": {"mfatoken": token, "token": code}}),
+            (LEGACY_MFA_VERIFY_URL, {"data": {"mfatoken": token, "otp": code, "isTrustedMode": True}}),
         ]
         last = "That code was not accepted."
-        for payload in payloads:
+        for url, payload in attempts:
             resp = self.session.post(
-                MFA_VERIFY_URL,
+                url,
                 data=json.dumps(payload),
                 headers={"Content-Type": "application/json"},
                 timeout=self.timeout,
@@ -431,18 +480,75 @@ class CTSellerClient:
                 body = resp.json() if resp.content else {}
             except Exception:  # noqa: BLE001
                 body = {}
+            if not isinstance(body, dict):
+                body = {}
             if resp.status_code >= 400:
-                last = _coerce_message(body.get("message") if isinstance(body, dict) else None) or last
+                last = _session_expired_message(
+                    _coerce_message(body.get("message")) or last
+                )
                 continue
             tokens = _tokens_from_body(body)
             if tokens:
                 self.set_token(tokens.access_token)
                 return tokens
-            if mfa_challenge_from_body(body):
-                last = "CT Seller still wants a code. Request a new one."
-                continue
-            last = _coerce_message(body.get("message") if isinstance(body, dict) else None) or last
+            if username.strip() and password:
+                return self._login_after_mfa(
+                    username,
+                    password,
+                    token,
+                    keep_logged_in=keep_logged_in,
+                )
+            last = "CT Seller accepted the code but did not start a session. Click Connect and enter the code again."
         raise CTSellerError(last)
+
+    def _login_after_mfa(
+        self,
+        username: str,
+        password: str,
+        mfa_token: str,
+        *,
+        keep_logged_in: bool = True,
+    ) -> CTSellerTokens:
+        """The seller site's second step: password login plus the code token."""
+        payload = {
+            "data": {
+                "username": username.strip(),
+                "password": _btoa(password),
+                "keep-user-logged-in": bool(keep_logged_in),
+                "mfatoken": mfa_token,
+                "trustedbrowser": True,
+                "devicedetails": _estate_ez_device_details(),
+            }
+        }
+        urls = [
+            f"{SELLER_API}/auth/token",
+            f"{SELLER_MFA_API}/auth/token",
+        ]
+        last = "CT Seller accepted the code but did not start a session."
+        last_status: int | None = None
+        for url in urls:
+            resp = self.session.post(
+                url,
+                data=json.dumps(payload),
+                headers={"Content-Type": "application/json"},
+                timeout=self.timeout,
+            )
+            try:
+                body = resp.json() if resp.content else {}
+            except Exception:  # noqa: BLE001
+                body = {}
+            if mfa_challenge_from_body(body) and resp.status_code >= 400:
+                last = "CT Seller still wants a code. Click Connect and enter the new one here."
+                last_status = resp.status_code
+                continue
+            if resp.status_code < 400:
+                tokens = _tokens_from_body(body)
+                if tokens:
+                    self.set_token(tokens.access_token)
+                    return tokens
+            last = _session_expired_message(_message_from_response(resp) or last)
+            last_status = resp.status_code
+        raise CTSellerError(last, status_code=last_status)
 
     def refresh(self, refresh_token: str) -> str:
         """Refresh access token; returns new access token."""
