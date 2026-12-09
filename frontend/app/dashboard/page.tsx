@@ -9730,7 +9730,7 @@ export default function DashboardPage() {
                 <div className="ct-upload-option__text">
                   <span className="ct-upload-option__title">Inventory PDF</span>
                   <span className="ct-upload-option__desc">
-                    Printable sheet: thumbnail, SKU, title, and description for every lot in this sale.
+                    Printable sheet: thumbnail, SKU, and title for every lot in this sale.
                   </span>
                 </div>
                 <button
