@@ -957,6 +957,48 @@ def test_wrong_password_does_not_sign_out_devices() -> None:
     logout.assert_not_called()
 
 
+def test_verify_mfa_finishes_on_the_seller_site_then_signs_in() -> None:
+    client = CTSellerClient()
+    posts: list[tuple[str, dict]] = []
+
+    def fake_post(url: str, data: str | None = None, headers: dict | None = None, timeout: float | None = None):
+        body = json.loads(data or "{}")
+        posts.append((url, body))
+        if url.endswith("/user/mfa/verify"):
+            return _Resp({"status": "success"})
+        return _Resp({"data": {"accessToken": "aaa.bbb.ccc", "refreshToken": "ddd.eee.fff"}})
+
+    with patch.object(client.session, "post", fake_post):
+        tokens = client.verify_mfa(
+            "mfa-token-1",
+            "123456",
+            username="seller@example.com",
+            password="secret",
+        )
+    assert tokens.access_token == "aaa.bbb.ccc"
+    assert posts[0][0].endswith("/user/mfa/verify")
+    assert posts[0][1]["data"]["token"] == "123456"
+    assert posts[1][1]["data"]["mfatoken"] == "mfa-token-1"
+    assert posts[1][1]["data"]["trustedbrowser"] is True
+    assert client.access_token == "aaa.bbb.ccc"
+
+
+def test_send_mfa_uses_the_seller_code_route() -> None:
+    client = CTSellerClient()
+    captured: dict = {}
+
+    def fake_post(url: str, data: str | None = None, headers: dict | None = None, timeout: float | None = None):
+        captured["url"] = url
+        captured["body"] = json.loads(data or "{}")
+        return _Resp({"status": "success"})
+
+    with patch.object(client.session, "post", fake_post):
+        client.send_mfa("mfa-token-1", "email")
+    assert captured["url"].endswith("/user/mfa/otp/send")
+    assert captured["body"]["data"]["otpvia"] == "email"
+    assert "api.ctbids.com/services/api/v1/buyer" not in captured["url"]
+
+
 def test_verify_mfa_reads_nested_tokens() -> None:
     client = CTSellerClient()
     with patch.object(
@@ -1027,9 +1069,11 @@ def test_account_connect_keeps_the_code_in_the_browser(tmp_path, monkeypatch) ->
         assert not account.ctseller_password_enc
         db.close()
 
-        def verify(self, mfa_token, otp):
+        def verify(self, mfa_token, otp, **kwargs):
             assert mfa_token == "mfa-token-1"
             assert otp == "123456"
+            assert kwargs.get("username") == "seller@example.com"
+            assert kwargs.get("password") == "seller-pass"
             return CTSellerTokens(access_token="aaa.bbb.ccc", refresh_token="ddd.eee.fff")
 
         monkeypatch.setattr(CTSellerClient, "verify_mfa", verify)
