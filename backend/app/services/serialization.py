@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from collections import defaultdict
@@ -97,12 +97,51 @@ def _json_str_list(raw: str | None) -> list[str]:
 
 
 def sale_lot_photo_counts(db: Session, sale_id: str, account_id: str) -> list[int]:
-    return [
-        c[0]
-        for c in db.query(Lot.photo_count)
+    """Photo totals for one sale, counted from linked photos (includes lots with none)."""
+    lot_ids = [
+        lid
+        for (lid,) in db.query(Lot.id)
         .filter(Lot.sale_id == sale_id, Lot.account_id == account_id)
         .all()
     ]
+    if not lot_ids:
+        return []
+    counted = linked_photo_counts(db, account_id, lot_ids)
+    return [counted.get(lid, 0) for lid in lot_ids]
+
+
+def linked_photo_counts(db: Session, account_id: str, lot_ids: list[str]) -> dict[str, int]:
+    """How many Photo rows are actually attached to each lot."""
+    if not lot_ids:
+        return {}
+    rows = (
+        db.query(Photo.lot_id, func.count(Photo.id))
+        .filter(Photo.account_id == account_id, Photo.lot_id.in_(lot_ids))
+        .group_by(Photo.lot_id)
+        .all()
+    )
+    return {lid: int(n or 0) for lid, n in rows if lid}
+
+
+def refresh_stored_photo_counts(db: Session, account_id: str, rows: list[Lot]) -> None:
+    """Set lots.photo_count from linked photos and save when the column was stale.
+
+    The dashboard photo column and the split/merge menus read this stored number.
+    It can stay 0 after cataloging or a move while the lot still has photos, so a
+    thumbnail shows next to a zero. The count query is read-only unless a value
+    actually differs, so an idle dashboard poll does not write.
+    """
+    if not rows:
+        return
+    counted = linked_photo_counts(db, account_id, [r.id for r in rows])
+    changed = False
+    for row in rows:
+        live = counted.get(row.id, 0)
+        if int(row.photo_count or 0) != live:
+            row.photo_count = live
+            changed = True
+    if changed:
+        db.commit()
 
 
 def photo_count_outlier_by_lot_id(rows: list[Lot]) -> dict[str, bool]:
