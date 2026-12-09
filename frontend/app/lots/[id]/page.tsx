@@ -19,7 +19,7 @@ import { SegmentedTabs } from "../../../components/ui/tabs";
 import { useToast, type ToastTone } from "../../../components/ui/toast";
 import { FacebookPagePostModal } from "../../../components/FacebookPagePostModal";
 import { API_BASE, apiFetch, apiUploadFiles } from "../../../lib/api";
-import { CT_SELLER_LOGIN_URL, ctSellerNeedsPasscode } from "../../../lib/ctSellerLogin";
+import { ctSellerNeedsPasscode } from "../../../lib/ctSellerLogin";
 import { defaultAiBackgroundPhoto, photoCanBeLotCover } from "../../../lib/aiBackground";
 import { photosForEditorGrid } from "../../../lib/lotMediaGallery";
 import { isOwnerRole } from "../../../lib/roles";
@@ -3622,8 +3622,8 @@ export default function LotDetailPage() {
             <div className="ct-banner ct-banner--error">
               <p style={{ margin: ctSellerNeedsPasscode(ctSellerErr) ? "0 0 0.65rem" : 0 }}>{ctSellerErr}</p>
               {ctSellerNeedsPasscode(ctSellerErr) ? (
-                <a className="ct-btn" href={CT_SELLER_LOGIN_URL} target="_blank" rel="noopener noreferrer">
-                  Open CT Seller to finish the passcode
+                <a className="ct-btn" href="/account">
+                  Enter the code on Account
                 </a>
               ) : null}
             </div>

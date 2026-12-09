@@ -198,7 +198,9 @@ class CTSellerMfaRequired(CTSellerError):
     """Password was accepted. CT Seller wants an email or text code."""
 
     def __init__(self, mfa_token: str, *, email: str = "", mobile: str = "") -> None:
-        super().__init__("CT Seller needs a one-time code.")
+        super().__init__(
+            "Password worked. CT Seller needs a one-time code. Open Account and enter the code there."
+        )
         self.mfa_token = (mfa_token or "").strip()
         self.email = (email or "").strip()
         self.mobile = (mobile or "").strip()

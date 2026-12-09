@@ -286,7 +286,7 @@ export default function AccountPage() {
         setCtSellerOfferBrowser(true);
         setCtSellerConnected(false);
         setCtSellerMsg(
-          "CT Seller needs a one-time passcode. Enter it below. Signing in on the CT Seller tab does not connect this site, and that tab can say the session expired."
+          "Password worked. Check your email for the 6-digit code, then type it below."
         );
         handedOff = true;
         void sendCtSellerCode(res.mfa_token, "email");
@@ -872,8 +872,8 @@ export default function AccountPage() {
         <p className="ct-lead" style={{ marginTop: 0, marginBottom: "0.55rem", fontSize: "0.95rem" }}>
           Connect seller.ctbids.com once so the dashboard can post lots for you. We store the
           password encrypted and refresh the CT Seller session automatically — you should not need
-          to reconnect unless they change your password. If they ask for a one-time passcode,
-          enter it here. Signing in on the CT Seller tab does not connect this site. Owners only.
+          to reconnect unless they change your password. If they ask for a one-time code,
+          type it here the same way the Auction Watcher does for CT Bids. Owners only.
         </p>
         {ctSellerMsg ? <div className="ct-banner ct-banner--success">{ctSellerMsg}</div> : null}
         {ctSellerErr ? <div className="ct-banner ct-banner--error">{ctSellerErr}</div> : null}
@@ -945,8 +945,7 @@ export default function AccountPage() {
                 <p className="ct-muted" style={{ marginTop: 0 }}>
                   {ctSellerMfaEmail ? `Code can go to ${ctSellerMfaEmail}. ` : ""}
                   {ctSellerMfaMobile ? `Text can go to ${ctSellerMfaMobile}. ` : ""}
-                  Enter the code here. The CT Seller tab is a separate sign-in, and a stale one says
-                  the session expired.
+                  Type the 6-digit code below, then Verify code. Email the code or Text the code if it does not arrive.
                 </p>
                 <div className="ct-row ct-row--gap-lg" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
                   <input
