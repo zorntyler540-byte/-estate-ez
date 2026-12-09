@@ -433,7 +433,15 @@ def _ctseller_client_for_account(
         except CTSellerError:
             pass
     try:
-        tokens = client.login(username, password, keep_logged_in=True)
+        with _ctseller_mint_lock(str(account.id)):
+            db.refresh(account)
+            fresh = unseal_secret(getattr(account, "ctseller_access_token_enc", None))
+            if fresh and not access_token_should_refresh(fresh):
+                client.set_token(fresh)
+                return client
+            # Remembered sign-ins count toward CT Seller's device cap. A refresh
+            # failure must not register another kept-logged-in device.
+            tokens = client.login(username, password, keep_logged_in=False)
     except CTSellerError as exc:
         raise HTTPException(
             status_code=400,
@@ -502,7 +510,7 @@ def _mint_ctseller_session(account_id: str) -> CTSellerSessionOut:
             tokens = None
     if tokens is None:
         try:
-            tokens = client.login(username, password, keep_logged_in=True)
+            tokens = client.login(username, password, keep_logged_in=False)
         except CTSellerError as exc:
             raise HTTPException(
                 status_code=400,
