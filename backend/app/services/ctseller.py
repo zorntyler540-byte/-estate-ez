@@ -40,6 +40,10 @@ from app.services.search_tags import format_ctseller_tag_field
 logger = logging.getLogger(__name__)
 
 SELLER_API = "https://seller.ctbids.com/services/api/v1"
+# The seller site's "sign out of all devices" call. CT Seller returns this token
+# in the login body when the account is at its device cap (error CBMFA006).
+SELLER_LOGOUT_DEVICES_URL = "https://sellerapi.ctbids.com/services/api/v1/user/logout/devices"
+LOGIN_LIMIT_CODE = "CBMFA006"
 # seller.ctbids.com sits behind an AWS load balancer that returns an HTML 403
 # unless the call carries a browser User-Agent plus the seller site Origin.
 _SELLER_BROWSER_HEADERS = {
@@ -299,6 +303,11 @@ class CTSellerClient:
             self.session.headers.pop("Authorization", None)
 
     def login(self, username: str, password: str, *, keep_logged_in: bool = True) -> CTSellerTokens:
+        """Password login. A full device list is cleared once, then the login is retried.
+
+        CT Seller caps remembered sign-ins (``CBMFA006``). The error body carries a
+        short-lived token the seller site uses to sign out every other device.
+        """
         payload = {
             "data": {
                 "username": username.strip(),
@@ -306,29 +315,65 @@ class CTSellerClient:
                 "keep-user-logged-in": bool(keep_logged_in),
             }
         }
-        resp = self.session.post(
-            f"{SELLER_API}/auth/token",
-            data=json.dumps(payload),
-            headers={"Content-Type": "application/json"},
-            timeout=self.timeout,
-        )
-        try:
-            body = resp.json() if resp.content else {}
-        except Exception:  # noqa: BLE001
-            body = {}
-        mfa = mfa_challenge_from_body(body)
-        if mfa:
-            raise mfa
-        if resp.status_code >= 400:
-            raise CTSellerError(
-                _message_from_response(resp) or "CT Seller login failed",
-                status_code=resp.status_code,
+        last_message = "CT Seller login failed"
+        last_status: int | None = None
+        for attempt in range(2):
+            resp = self.session.post(
+                f"{SELLER_API}/auth/token",
+                data=json.dumps(payload),
+                headers={"Content-Type": "application/json"},
+                timeout=self.timeout,
             )
-        tokens = _tokens_from_body(body)
-        if not tokens:
-            raise CTSellerError("CT Seller login did not return an access token")
-        self.set_token(tokens.access_token)
-        return tokens
+            try:
+                body = resp.json() if resp.content else {}
+            except Exception:  # noqa: BLE001
+                body = {}
+            mfa = mfa_challenge_from_body(body)
+            if mfa:
+                raise mfa
+            if resp.status_code < 400:
+                tokens = _tokens_from_body(body)
+                if not tokens:
+                    raise CTSellerError("CT Seller login did not return an access token")
+                self.set_token(tokens.access_token)
+                return tokens
+            limited, device_token = _login_limit(body)
+            last_message = _message_from_response(resp) or last_message
+            last_status = resp.status_code
+            if attempt == 0 and limited and device_token and self.sign_out_other_devices(device_token):
+                logger.info("CT Seller login limit reached; signed out other devices and retrying")
+                continue
+            if limited:
+                raise CTSellerError(
+                    "CT Seller says this account has too many signed-in devices. "
+                    "Open seller.ctbids.com, sign out of other devices, then try again.",
+                    status_code=resp.status_code,
+                )
+            raise CTSellerError(last_message, status_code=last_status)
+        raise CTSellerError(last_message, status_code=last_status)
+
+    def sign_out_other_devices(self, device_token: str) -> bool:
+        """GET the seller-site logout-all-devices route with the token from a login-limit error."""
+        token = (device_token or "").strip()
+        if not token:
+            return False
+        try:
+            resp = requests.get(
+                SELLER_LOGOUT_DEVICES_URL,
+                headers={
+                    **_SELLER_BROWSER_HEADERS,
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            logger.warning("CT Seller device sign-out failed: %s", type(exc).__name__)
+            return False
+        if resp.status_code >= 400:
+            logger.warning("CT Seller device sign-out returned %s", resp.status_code)
+            return False
+        return True
 
     def send_mfa(self, mfa_token: str, channel: str, *, resend: bool = False) -> None:
         token = (mfa_token or "").strip()
@@ -982,6 +1027,31 @@ class CTSellerClient:
             if text or body.get("message"):
                 raise CTSellerError(text or "CT Seller error")
         return body
+
+
+def _login_limit(body: Any) -> tuple[bool, str]:
+    """CT Seller device cap: ``CBMFA006`` plus a bearer that can sign out other devices."""
+    if not isinstance(body, dict):
+        return False, ""
+    code = str(body.get("ctbidserrorcode") or body.get("errorcode") or "").strip().upper()
+    message = _failure_message(body).lower()
+    limited = (
+        code == LOGIN_LIMIT_CODE
+        or "login limit" in message
+        or "too many login" in message
+        or "too many signed-in" in message
+    )
+    if not limited:
+        return False, ""
+    data = body.get("data")
+    if isinstance(data, str):
+        return True, data.strip()
+    if isinstance(data, dict):
+        for key in ("token", "loggedoutDeviceToken", "deviceToken", "accessToken"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return True, value.strip()
+    return True, ""
 
 
 def _message_from_response(resp: requests.Response) -> str:

@@ -677,7 +677,7 @@ def test_client_falls_back_to_password_when_refresh_fails(tmp_path) -> None:
     def fake_login(self, username: str, password: str, *, keep_logged_in: bool = True) -> CTSellerTokens:
         assert username == "seller@example.com"
         assert password == "pw"
-        assert keep_logged_in is True
+        assert keep_logged_in is False
         self.set_token("access-login")
         return CTSellerTokens(access_token="access-login", refresh_token="refresh-login")
 
@@ -885,6 +885,76 @@ def test_login_looks_like_the_seller_site_and_hides_the_block_page() -> None:
         except CTSellerError as exc:
             assert "<html" not in str(exc).lower()
             assert "refused the sign-in" in str(exc)
+
+
+def test_login_signs_out_other_devices_when_the_account_is_at_the_limit() -> None:
+    from app.services.ctseller import SELLER_LOGOUT_DEVICES_URL
+
+    client = CTSellerClient()
+    posts = [
+        _Resp(
+            {
+                "ctbidserrorcode": "CBMFA006",
+                "message": "Too many logins",
+                "data": "device-logout-token",
+            },
+            status=400,
+        ),
+        _Resp({"data": {"accessToken": "aaa.bbb.ccc", "refreshToken": "ddd.eee.fff"}}),
+    ]
+    logged_out: list[dict] = []
+
+    def fake_get(url: str, headers: dict | None = None, timeout: float | None = None):
+        logged_out.append({"url": url, "headers": headers or {}})
+        return _Resp({"message": "You have successfully signed out of all devices."})
+
+    with (
+        patch.object(client.session, "post", side_effect=posts),
+        patch("app.services.ctseller.requests.get", fake_get),
+    ):
+        tokens = client.login("seller@example.com", "secret", keep_logged_in=False)
+
+    assert tokens.access_token == "aaa.bbb.ccc"
+    assert logged_out[0]["url"] == SELLER_LOGOUT_DEVICES_URL
+    assert logged_out[0]["headers"]["Authorization"] == "Bearer device-logout-token"
+    assert client.access_token == "aaa.bbb.ccc"
+
+
+def test_login_limit_without_a_device_token_does_not_retry() -> None:
+    client = CTSellerClient()
+    with (
+        patch.object(
+            client.session,
+            "post",
+            return_value=_Resp({"ctbidserrorcode": "CBMFA006", "message": "Login limit reached"}, status=403),
+        ) as post,
+        patch("app.services.ctseller.requests.get") as logout,
+    ):
+        try:
+            client.login("seller@example.com", "secret")
+            raise AssertionError("expected login limit")
+        except CTSellerError as exc:
+            assert "too many signed-in devices" in str(exc)
+    assert post.call_count == 1
+    logout.assert_not_called()
+
+
+def test_wrong_password_does_not_sign_out_devices() -> None:
+    client = CTSellerClient()
+    with (
+        patch.object(
+            client.session,
+            "post",
+            return_value=_Resp({"message": "Invalid username or password"}, status=401),
+        ),
+        patch("app.services.ctseller.requests.get") as logout,
+    ):
+        try:
+            client.login("seller@example.com", "secret")
+            raise AssertionError("expected a login error")
+        except CTSellerError as exc:
+            assert "Invalid username or password" in str(exc)
+    logout.assert_not_called()
 
 
 def test_verify_mfa_reads_nested_tokens() -> None:
