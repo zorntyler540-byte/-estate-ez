@@ -1,4 +1,4 @@
-"""Printable inventory sheet: SKU, description, and a thumbnail per lot."""
+"""Printable inventory sheet: SKU, title, and a thumbnail per lot."""
 
 from __future__ import annotations
 
@@ -18,15 +18,13 @@ from app.services.thumbnail_image import thumbnail_jpeg_bytes
 # Letter page at 150 dpi. One point is 150/72 ≈ 2.08 pixels.
 PAGE_W, PAGE_H = 1275, 1650
 MARGIN = 40
-# Five lots fill one page. SKU ~18pt, lot title ~14pt, description ~12.5pt.
+# Five lots fill one page. SKU ~22pt, lot title ~17pt. Descriptions are left off the sheet.
 LOTS_PER_PAGE = 5
 FONT_TITLE = 40
 FONT_META = 22
-FONT_SKU = 38
-FONT_HEAD = 30
-FONT_BODY = 26
+FONT_SKU = 46
+FONT_HEAD = 36
 TITLE_LINES = 2
-BODY_LINES = 4
 GAP = 8
 _LEADING = 4
 
@@ -136,8 +134,11 @@ def _sku_sort_key(lot: Lot) -> tuple:
     return (sku.upper() == "", sku.upper(), lot.created_at or "")
 
 
-def _row_height(font_sku: ImageFont.ImageFont, font_head: ImageFont.ImageFont, font_body: ImageFont.ImageFont) -> int:
-    return _step(font_sku) + TITLE_LINES * _step(font_head) + BODY_LINES * _step(font_body) + 12
+def _row_height(content_top: int) -> int:
+    """Height of one lot row so five rows fill the page under the header."""
+    usable = PAGE_H - MARGIN - content_top
+    gaps = (LOTS_PER_PAGE - 1) * GAP
+    return max(1, (usable - gaps) // LOTS_PER_PAGE)
 
 
 def build_sale_inventory_pdf(
@@ -167,9 +168,6 @@ def build_sale_inventory_pdf(
     font_meta = _font(FONT_META)
     font_sku = _font(FONT_SKU, bold=True)
     font_head = _font(FONT_HEAD, bold=True)
-    font_body = _font(FONT_BODY)
-    row_h = _row_height(font_sku, font_head, font_body)
-    thumb_size = row_h - 12
 
     pages: list[Image.Image] = []
     page = Image.new("RGB", (PAGE_W, PAGE_H), (255, 255, 255))
@@ -181,11 +179,13 @@ def build_sale_inventory_pdf(
     header_y += _step(font_title)
     draw.text(
         (MARGIN, header_y),
-        f"Inventory sheet · {len(lots)} lot{'s' if len(lots) != 1 else ''} · SKU, photo, description",
+        f"Inventory sheet · {len(lots)} lot{'s' if len(lots) != 1 else ''} · SKU, photo, and title",
         font=font_meta,
         fill=(80, 80, 86),
     )
     y = header_y + _step(font_meta) + 8
+    row_h = _row_height(y)
+    thumb_size = max(1, row_h - 12)
     text_x = MARGIN + thumb_size + 16
     text_w = PAGE_W - MARGIN - text_x
     on_page = 0
@@ -199,7 +199,7 @@ def build_sale_inventory_pdf(
         on_page = 0
 
     if not lots:
-        draw.text((MARGIN, y + 12), "No lots in this sale.", font=font_body, fill=(80, 80, 86))
+        draw.text((MARGIN, y + 12), "No lots in this sale.", font=font_head, fill=(80, 80, 86))
         pages.append(page)
     else:
         for lot in lots:
@@ -211,20 +211,13 @@ def build_sale_inventory_pdf(
             page.paste(thumb, (MARGIN, thumb_y))
             sku = (lot.sku or "").strip() or "—"
             title = _plain(lot.auction_title) or "—"
-            desc = _plain(lot.professional_description)
-            ty = y
+            ty = y + 8
             draw.text((text_x, ty), sku, font=font_sku, fill=(16, 16, 18))
-            ty += _step(font_sku)
+            ty += _step(font_sku) + 4
             title_lines = _wrap(draw, title, font_head, text_w, TITLE_LINES)
             for line in title_lines:
                 draw.text((text_x, ty), line, font=font_head, fill=(32, 32, 36))
                 ty += _step(font_head)
-            # Keep the description block aligned when a title is short.
-            ty += (TITLE_LINES - len(title_lines)) * _step(font_head)
-            body_lines = _wrap(draw, desc, font_body, text_w, BODY_LINES) if desc else ["No description."]
-            for line in body_lines:
-                draw.text((text_x, ty), line, font=font_body, fill=(55, 55, 60))
-                ty += _step(font_body)
             draw.line((MARGIN, y + row_h - 4, PAGE_W - MARGIN, y + row_h - 4), fill=(220, 220, 224), width=2)
             y += row_h + GAP
             on_page += 1

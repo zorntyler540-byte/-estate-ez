@@ -9,7 +9,7 @@ from app.auth import get_current_user
 from app.db import Base, get_db
 from app.main import app
 from app.models import Account, Lot, Photo, Sale, User
-from app.services.inventory_pdf import FONT_BODY, FONT_SKU, LOTS_PER_PAGE, _font, build_sale_inventory_pdf
+from app.services.inventory_pdf import FONT_HEAD, FONT_SKU, LOTS_PER_PAGE, _font, build_sale_inventory_pdf
 
 
 def _pdf_page_count(data: bytes) -> int:
@@ -17,13 +17,13 @@ def _pdf_page_count(data: bytes) -> int:
 
 
 def test_inventory_sheet_type_is_readable() -> None:
-    """Printed sheet body stays at least 12pt (25px at 150 dpi). SKU is larger."""
-    body = _font(FONT_BODY)
+    """SKU and title stay large enough to read. The sheet does not print descriptions."""
+    title = _font(FONT_HEAD, bold=True)
     sku = _font(FONT_SKU, bold=True)
-    assert body.size >= 25
-    assert sku.size >= 36
-    box = body.getbbox("Ag")
-    assert box[3] - box[1] >= 22
+    assert title.size >= 30
+    assert sku.size >= 40
+    box = sku.getbbox("Ag")
+    assert box[3] - box[1] >= 28
 
 
 def test_inventory_pdf_puts_five_lots_on_a_page(tmp_path) -> None:
