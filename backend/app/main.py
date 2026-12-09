@@ -4155,6 +4155,7 @@ def list_lots(
                 posting_description_suffix=suffixes.get(r.sale_id, ""),
             ),
             r,
+            ai_regenerating=regeneration_tasks.lot_regenerate_is_active(r),
         )
         for r in rows
     ]
