@@ -38,6 +38,7 @@ import {
   toggleVisibleLotSelection,
   type AiRegenProgress
 } from "../../lib/regenerateSelection";
+import { ctSellerNeedsPasscode, revealCtSellerLogin } from "../../lib/ctSellerLogin";
 import { appendStandardDescription } from "../../lib/standardDescription";
 import { MoveLotsToSale } from "../../components/MoveLotsToSale";
 import { UploadSortPreview } from "../../components/UploadSortPreview";
@@ -6979,7 +6980,11 @@ export default function DashboardPage() {
       }
       setDataReloadNonce((n) => n + 1);
     } catch (e) {
-      setCtSellerBulkErr(e instanceof Error ? e.message : "Bulk post failed");
+      const msg = e instanceof Error ? e.message : "Bulk post failed";
+      if (ctSellerNeedsPasscode(msg)) revealCtSellerLogin(null);
+      setCtSellerBulkErr(
+        ctSellerNeedsPasscode(msg) ? `${msg} Open https://seller.ctbids.com/ to finish the passcode.` : msg
+      );
     } finally {
       setCtSellerBulkBusy(false);
     }
