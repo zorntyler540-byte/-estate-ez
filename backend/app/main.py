@@ -238,6 +238,7 @@ from app.services.serialization import (
     photo_count_is_sale_outlier,
     photo_count_outlier_by_lot_id,
     photo_health_from_loaded,
+    refresh_stored_photo_counts,
     sale_lot_photo_counts,
     upload_folder_has_linked_photos,
 )
@@ -642,6 +643,7 @@ def _lot_out_for_id(db: Session, account_id: str, lot_id: str) -> LotOut:
     )
     if not row:
         raise HTTPException(status_code=404, detail="Lot not found")
+    refresh_stored_photo_counts(db, account_id, [row])
     db.refresh(row)
     has = lot_id in lot_ids_with_linked_photos(db, account_id, [lot_id])
     peer = sale_lot_photo_counts(db, row.sale_id, account_id)
@@ -4139,6 +4141,7 @@ def list_lots(
         rows = q.offset(offset).limit(limit).all()
     else:
         rows = q.all()
+    refresh_stored_photo_counts(db, current.account_id, rows)
     lot_ids = [r.id for r in rows]
     thumb_ids = lot_ids_with_linked_photos(db, current.account_id, lot_ids)
     counts = [r.photo_count for r in rows]

@@ -721,6 +721,8 @@ def _finalize_open_lot(
         reorder_photos_by_filenames(db, persisted.id, account_id, names)
     else:
         reorder_photos_for_listing(db, persisted.id, account_id)
+    # LotOutput.photo_count can be 0 (flash draft) even after photos are attached.
+    _sync_lot_photo_count(db, persisted.id, account_id)
     pending_photo_ids.clear()
     return None, pending_photo_ids, persisted
 

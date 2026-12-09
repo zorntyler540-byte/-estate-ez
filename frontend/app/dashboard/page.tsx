@@ -4086,6 +4086,8 @@ export default function DashboardPage() {
 
   One ``GET /jobs/catalog-status`` covers every sale. Fast while anything is
   receiving/queued/processing; idle backoff otherwise. Hidden tabs pause.
+  Each tick reloads this sale's lots so the photo column follows photos added
+  or moved while the dashboard stays open.
   */
   useEffect(() => {
     if (!token || loading || !selectedSaleId) return;
@@ -4096,7 +4098,10 @@ export default function DashboardPage() {
           ? ""
           : `&sku_flags=${encodeURIComponent(inventorySkuFlagFilterRef.current)}`;
       void apiFetch(`/lots?sale_id=${encodeURIComponent(sid)}&listing_channel=ctseller${fq}`, token)
-        .then((lotsData) => setLots(lotsData as Lot[]))
+        .then((lotsData) => {
+          if (selectedSaleIdRef.current !== sid) return;
+          setLots(lotsData as Lot[]);
+        })
         .catch(() => {
           /* ignore */
         });
@@ -4150,13 +4155,11 @@ export default function DashboardPage() {
               setJobSseSession((n) => n + 1);
             }
           }
-          refreshLotsForSale(sid);
         }
         setJobs((prev) => {
           const hadProcessing = prev.some((j) => j.status === "processing");
           const nowProcessing = jlist.some((j) => j.status === "processing");
           if (hadProcessing && !nowProcessing) {
-            refreshLotsForSale(sid);
             const awaiting = readStagingAwaitingGeminiJobId();
             if (awaiting) {
               const finished = jlist.find((j) => j.id === awaiting);
@@ -4167,6 +4170,7 @@ export default function DashboardPage() {
           }
           return jlist;
         });
+        refreshLotsForSale(sid);
       } catch {
         /* ignore */
       } finally {

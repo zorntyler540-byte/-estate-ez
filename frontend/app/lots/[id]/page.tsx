@@ -209,7 +209,8 @@ function saleLotOptionsFromRows(rows: SaleLotOption[]): SaleLotOption[] {
       id: r.id,
       sku: r.sku ?? null,
       auction_title: r.auction_title || "",
-      photo_count: typeof r.photo_count === "number" ? r.photo_count : 0
+      photo_count:
+        typeof r.photo_count === "number" ? r.photo_count : Number(r.photo_count) || 0
     })),
     (r) => r.sku
   );
