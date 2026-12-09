@@ -15,6 +15,7 @@ import {
   FolderOpen,
   ImagePlus,
   Images,
+  Loader2,
   MoreHorizontal,
   Minus,
   Pencil,
@@ -30,7 +31,13 @@ import { ClientSaleAccess } from "../../components/ClientSaleAccess";
 import { SaleCoverPhotos } from "../../components/SaleCoverPhotos";
 import { SaleReservePrice } from "../../components/SaleReservePrice";
 import { SaleStandardDescription } from "../../components/SaleStandardDescription";
-import { selectedLotsForRegenerate } from "../../lib/regenerateSelection";
+import {
+  aiRegenProgressText,
+  retainExistingLotSelection,
+  selectedLotsForRegenerate,
+  toggleVisibleLotSelection,
+  type AiRegenProgress
+} from "../../lib/regenerateSelection";
 import { appendStandardDescription } from "../../lib/standardDescription";
 import { MoveLotsToSale } from "../../components/MoveLotsToSale";
 import { UploadSortPreview } from "../../components/UploadSortPreview";
@@ -1256,6 +1263,7 @@ type Lot = {
   ctseller_sold_price?: number | null;
   listing_channel?: string | null;
   audience_hold?: boolean;
+  ai_regenerating?: boolean;
 };
 
 type CTSellerRemoteSale = {
@@ -2438,6 +2446,8 @@ export default function DashboardPage() {
   /** Lots checked in the table. Post uses this when any are checked; Regenerate AI always does. */
   const [ctSellerPostSelected, setCtSellerPostSelected] = useState<Set<string>>(() => new Set());
   const [aiRegenBusy, setAiRegenBusy] = useState(false);
+  const [aiRegenProgress, setAiRegenProgress] = useState<AiRegenProgress | null>(null);
+  const [aiRegenActiveIds, setAiRegenActiveIds] = useState<Set<string>>(() => new Set());
   const aiRegenRunRef = useRef(0);
   const [facebookConfigured, setFacebookConfigured] = useState(false);
   const [facebookLotIds, setFacebookLotIds] = useState<string[] | null>(null);
@@ -2757,6 +2767,19 @@ export default function DashboardPage() {
     }
     return [...rows].sort((a, b) => compareLotsForSort(a, b, lotsSortKey, lotsSortDir, ctSellerRemoteSales));
   }, [lots, lotPostedSaleFilter, pickedCtBidsSaleId, lotsSortKey, lotsSortDir, ctSellerRemoteSales]);
+  const selectableVisibleIds = useMemo(
+    () => visibleLots.filter((lot) => (lot.photo_count || 0) > 0).map((lot) => lot.id),
+    [visibleLots]
+  );
+  const selectableVisibleSelectedCount = useMemo(() => {
+    let n = 0;
+    for (const id of selectableVisibleIds) {
+      if (ctSellerPostSelected.has(id)) n += 1;
+    }
+    return n;
+  }, [selectableVisibleIds, ctSellerPostSelected]);
+  const allVisibleLotsSelected =
+    selectableVisibleIds.length > 0 && selectableVisibleSelectedCount === selectableVisibleIds.length;
   const regenerateTargets = useMemo(
     () => selectedLotsForRegenerate(visibleLots, ctSellerPostSelected),
     [visibleLots, ctSellerPostSelected]
@@ -3771,21 +3794,21 @@ export default function DashboardPage() {
   useEffect(() => {
     setCtSellerPostSelected(new Set());
     setLotPostedSaleFilter("all");
+    setAiRegenProgress(null);
+    setAiRegenActiveIds(new Set());
   }, [selectedSaleId]);
 
   useEffect(() => {
     setCtSellerPostSelected((prev) => {
       if (!prev.size) return prev;
-      const allowed = new Set(ctSellerEligibleIds);
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (allowed.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
+      const next = retainExistingLotSelection(
+        prev,
+        lots.map((lot) => lot.id)
+      );
+      if (next.size === prev.size) return prev;
+      return next;
     });
-  }, [ctSellerEligibleIds]);
+  }, [lots]);
 
   useEffect(() => {
     const bumpSse = () => {
@@ -6534,7 +6557,26 @@ export default function DashboardPage() {
   }
 
   function toggleCtSellerSelectAllEligible(checked: boolean) {
-    setCtSellerPostSelected(checked ? new Set(ctSellerEligibleIds) : new Set());
+    setCtSellerPostSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ctSellerEligibleIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleAllVisibleLots(checked: boolean) {
+    setCtSellerPostSelected((prev) => toggleVisibleLotSelection(visibleLots, prev, checked));
+  }
+
+  function clearLotSelection() {
+    setCtSellerPostSelected(new Set());
+  }
+
+  function lotRowIsRegenerating(lot: Lot): boolean {
+    return Boolean(lot.ai_regenerating) || aiRegenActiveIds.has(lot.id);
   }
 
   async function regenerateSelectedLots() {
@@ -6563,6 +6605,14 @@ export default function DashboardPage() {
     const runId = aiRegenRunRef.current + 1;
     aiRegenRunRef.current = runId;
     setAiRegenBusy(true);
+    setAiRegenActiveIds(new Set());
+    setAiRegenProgress({
+      total: n,
+      started: 0,
+      finished: 0,
+      phase: "running",
+      message: ""
+    });
     const started: string[] = [];
     const startFailures: string[] = [];
     try {
@@ -6575,23 +6625,50 @@ export default function DashboardPage() {
             body: JSON.stringify({ preserve_sku: true })
           });
           started.push(lot.id);
+          setAiRegenActiveIds((prev) => {
+            const next = new Set(prev);
+            next.add(lot.id);
+            return next;
+          });
+          setLots((prev) =>
+            prev.map((row) => (row.id === lot.id ? { ...row, ai_regenerating: true } : row))
+          );
+          setAiRegenProgress({
+            total: n,
+            started: started.length,
+            finished: 0,
+            phase: "running",
+            message: ""
+          });
         } catch (e) {
           startFailures.push(`${label}: ${e instanceof Error ? e.message : "could not start"}`);
         }
       }
       if (!started.length) {
-        addToast(startFailures[0] || "AI regenerate did not start.", "error");
+        const fail = startFailures[0] || "AI regenerate did not start.";
+        setAiRegenProgress({
+          total: n,
+          started: 0,
+          finished: 0,
+          phase: "done",
+          message: fail
+        });
+        addToast(fail, "error");
         return;
       }
-      addToast(
-        `AI is rewriting ${started.length} selected lot${started.length === 1 ? "" : "s"}.${
-          startFailures.length ? ` ${startFailures.length} could not start.` : ""
-        }`,
-        startFailures.length ? "error" : "info"
-      );
       const pending = new Set(started);
       const finishErrors: string[] = [];
       const deadline = Date.now() + 12 * 60 * 1000;
+      const noteFinished = () => {
+        setAiRegenProgress({
+          total: started.length,
+          started: started.length,
+          finished: started.length - pending.size,
+          phase: "running",
+          message: ""
+        });
+      };
+      noteFinished();
       while (pending.size > 0 && Date.now() < deadline && aiRegenRunRef.current === runId) {
         await new Promise((resolve) => setTimeout(resolve, 3000));
         if (aiRegenRunRef.current !== runId) return;
@@ -6603,7 +6680,18 @@ export default function DashboardPage() {
             };
             if (row.ai_regenerating) continue;
             pending.delete(id);
+            setAiRegenActiveIds((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            setLots((prev) =>
+              prev.map((existing) =>
+                existing.id === id ? { ...existing, ...row, ai_regenerating: false } : existing
+              )
+            );
             if (row.ai_regenerate_error) finishErrors.push(`${row.sku || "Lot"}: ${row.ai_regenerate_error}`);
+            noteFinished();
           } catch {
             /* keep polling this lot */
           }
@@ -6611,16 +6699,23 @@ export default function DashboardPage() {
       }
       if (aiRegenRunRef.current !== runId) return;
       setDataReloadNonce((x) => x + 1);
-      if (pending.size > 0) {
-        addToast("AI is still running on some lots. Refresh in a minute to see the new titles.", "info");
-      } else if (finishErrors.length) {
-        addToast(finishErrors.slice(0, 2).join(" "), "error");
-      } else {
-        addToast(
-          `AI finished on ${started.length} selected lot${started.length === 1 ? "" : "s"}.`,
-          "success"
-        );
-      }
+      const startNote = startFailures.length
+        ? ` ${startFailures.length} could not start.`
+        : "";
+      const doneMessage =
+        pending.size > 0
+          ? `AI is still running on ${pending.size} lot${pending.size === 1 ? "" : "s"}. Finished rows already show the new title.${startNote}`
+          : finishErrors.length
+            ? `${finishErrors.slice(0, 2).join(" ")}${startNote}`
+            : `AI finished on ${started.length} lot${started.length === 1 ? "" : "s"}. Titles and descriptions on those rows are updated.${startNote}`;
+      setAiRegenProgress({
+        total: started.length,
+        started: started.length,
+        finished: started.length - pending.size,
+        phase: "done",
+        message: doneMessage
+      });
+      setAiRegenActiveIds(new Set(pending));
     } finally {
       if (aiRegenRunRef.current === runId) setAiRegenBusy(false);
     }
@@ -8858,10 +8953,11 @@ export default function DashboardPage() {
           · {lots.filter((l) => !lotIsPostedToCtSeller(l)).length} not posted
         </p>
         <p className="ct-upload-intro ct-dash-lots__intro">
-          Open <strong>Details</strong> to edit listing copy, photos, and SKU for each lot. Check rows to
-          post a subset to CT Seller, or leave none checked to post all unposted.{" "}
+          Open <strong>Details</strong> to edit listing copy, photos, and SKU for each lot. Check as
+          many rows as you want, including lots already posted. Check rows to post a subset to CT
+          Seller, or leave none checked to post all unposted.{" "}
           <strong>Regenerate AI</strong> rewrites only the lots you checked — it does not run on the
-          rest of the page. Use{" "}
+          rest of the page. A banner stays on this page while those lots are regenerating. Use{" "}
           <strong>Move</strong> to send a lot to another sale. SKU-tape photos stay in the catalog and
           are not uploaded to CT Bids. Sold / not sold follows CT Seller after you tap{" "}
           <strong>Check CT Bids sales</strong>.
@@ -8909,8 +9005,8 @@ export default function DashboardPage() {
               </p>
             ) : (
               <p className="ct-muted" style={{ margin: "0 0 0.45rem", fontSize: "0.82rem" }}>
-                {ctSellerSelectedCount > 0
-                  ? `${ctSellerSelectedCount} checked lot${ctSellerSelectedCount === 1 ? "" : "s"} will move.`
+                {checkedLotsOnPage.length > 0
+                  ? `${checkedLotsOnPage.length} checked lot${checkedLotsOnPage.length === 1 ? "" : "s"} will move.`
                   : "Check lots, or tap Move on a row."}
               </p>
             )}
@@ -9147,7 +9243,9 @@ export default function DashboardPage() {
             }
           >
             {aiRegenBusy
-              ? "Regenerating AI…"
+              ? aiRegenProgress
+                ? `Regenerating AI (${aiRegenProgress.finished}/${aiRegenProgress.total})…`
+                : "Regenerating AI…"
               : regenerateTargets.run.length > 0
                 ? `Regenerate AI (${regenerateTargets.run.length})`
                 : "Regenerate AI"}
@@ -9186,8 +9284,8 @@ export default function DashboardPage() {
               <button
                 type="button"
                 className="ct-btn ct-btn--ghost"
-                disabled={ctSellerBulkBusy || ctSellerSelectedCount < 1}
-                onClick={() => toggleCtSellerSelectAllEligible(false)}
+                disabled={ctSellerBulkBusy || ctSellerPostSelected.size < 1}
+                onClick={() => clearLotSelection()}
               >
                 Clear selection
               </button>
@@ -9301,6 +9399,44 @@ export default function DashboardPage() {
           </>
         ) : null}
       </header>
+      {aiRegenProgress ? (
+        <div
+          className={aiRegenProgress.phase === "done" && /could not|failed|error/i.test(aiRegenProgress.message) ? "ct-banner ct-banner--error" : "ct-banner"}
+          role="status"
+          aria-live="polite"
+          style={
+            aiRegenProgress.phase === "running"
+              ? {
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "0.5rem",
+                  borderColor: "rgba(96, 165, 250, 0.45)",
+                  background: "rgba(59, 130, 246, 0.12)"
+                }
+              : aiRegenProgress.message.startsWith("AI finished")
+                ? {
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "0.5rem",
+                    borderColor: "rgba(74, 222, 128, 0.35)",
+                    background: "rgba(34, 197, 94, 0.1)"
+                  }
+                : undefined
+          }
+        >
+          {aiRegenProgress.phase === "running" ? (
+            <Loader2 size={18} className="ct-spin" style={{ flexShrink: 0, marginTop: "0.1rem" }} />
+          ) : null}
+          <div>
+            <strong style={{ display: "block", marginBottom: "0.2rem" }}>
+              {aiRegenProgress.phase === "running" ? "AI regenerate in progress" : "AI regenerate"}
+            </strong>
+            <span className="ct-muted" style={{ fontSize: "0.88rem", lineHeight: 1.45 }}>
+              {aiRegenProgressText(aiRegenProgress)}
+            </span>
+          </div>
+        </div>
+      ) : null}
       {Object.keys(ctSellerLotErrors).length > 0 ? (
         <div className="ct-banner ct-banner--error" role="alert">
           {Object.entries(ctSellerLotErrors).map(([id, row]) => (
@@ -9401,6 +9537,11 @@ export default function DashboardPage() {
                     {formatLotPrice(lot.starting_price)}
                     {lot.reserve_price != null ? ` · res ${formatLotPrice(lot.reserve_price)}` : ""}
                   </span>
+                  {lotRowIsRegenerating(lot) ? (
+                    <span className="ct-lot-mobile-card__meta-item" title="AI is rewriting this lot">
+                      Regenerating
+                    </span>
+                  ) : null}
                   {lot.audience_hold ? (
                     <span className="ct-lot-mobile-card__meta-item" title="Held from CT Seller posting — skipped on bulk CT Seller post">
                       Held
@@ -9476,17 +9617,17 @@ export default function DashboardPage() {
             <th scope="col" className="ct-lots-table__select">
               <input
                 type="checkbox"
-                checked={ctSellerAllEligibleSelected}
-                disabled={ctSellerEligibleIds.length < 1 || ctSellerBulkBusy}
+                checked={allVisibleLotsSelected}
+                disabled={selectableVisibleIds.length < 1 || ctSellerBulkBusy || aiRegenBusy}
                 ref={(el) => {
                   if (el) {
                     el.indeterminate =
-                      ctSellerSelectedCount > 0 && !ctSellerAllEligibleSelected;
+                      selectableVisibleSelectedCount > 0 && !allVisibleLotsSelected;
                   }
                 }}
-                onChange={(e) => toggleCtSellerSelectAllEligible(e.target.checked)}
-                aria-label="Select all unposted lots for CT Seller"
-                title="Select all unposted lots"
+                onChange={(e) => toggleAllVisibleLots(e.target.checked)}
+                aria-label="Select all lots with photos"
+                title="Select every lot that has photos"
               />
             </th>
             <th scope="col">Photo</th>
@@ -9630,6 +9771,11 @@ export default function DashboardPage() {
                 >
                   {lotPostedStatusChip(lot)}
                 </Badge>
+                {lotRowIsRegenerating(lot) ? (
+                  <Badge variant="info" title="AI is rewriting the title, description, and specs for this lot">
+                    Regenerating
+                  </Badge>
+                ) : null}
               </td>
               <td className="ct-lots-table__photo-count">
                 {lot.photo_count}

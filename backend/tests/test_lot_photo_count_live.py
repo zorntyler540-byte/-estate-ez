@@ -7,6 +7,8 @@ destination dropdown both read.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -100,6 +102,9 @@ def _seed(db):
     )
     db.add_all([account, user, sale, stale, ready, empty, *photos])
     db.commit()
+    ready = db.get(Lot, "lot-ready")
+    ready.ai_regenerate_started_at = datetime.now(timezone.utc)
+    db.commit()
     return user
 
 
@@ -125,6 +130,9 @@ def test_list_lots_reports_linked_photos_when_stored_count_is_zero(tmp_path) -> 
         assert by_id["lot-stale"] == 3
         assert by_id["lot-ready"] == 2
         assert by_id["lot-empty"] == 0
+        flags = {row["id"]: row["ai_regenerating"] for row in res.json()}
+        assert flags["lot-stale"] is False
+        assert flags["lot-ready"] is True
     finally:
         app.dependency_overrides.clear()
         db.close()

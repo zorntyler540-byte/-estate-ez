@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { selectedLotsForRegenerate } from "./regenerateSelection.ts";
+import {
+  aiRegenProgressText,
+  retainExistingLotSelection,
+  selectedLotsForRegenerate,
+  toggleVisibleLotSelection
+} from "./regenerateSelection.ts";
 
 const page = [
   { id: "a", photo_count: 3 },
@@ -37,4 +42,33 @@ test("only checked lots with photos are regenerated", () => {
 test("a checked id that is not on the list is ignored", () => {
   const hidden = selectedLotsForRegenerate(page, new Set(["missing"]));
   assert.equal(hidden.run.length, 0);
+});
+
+test("posted lots stay checked, and lots that left the sale do not", () => {
+  const kept = retainExistingLotSelection(new Set(["posted", "gone", "plain"]), ["posted", "plain"]);
+  assert.deepEqual([...kept].sort(), ["plain", "posted"]);
+});
+
+test("the header checkbox selects every visible lot that has photos", () => {
+  const selected = toggleVisibleLotSelection(page, new Set(["posted-elsewhere"]), true);
+  assert.deepEqual([...selected].sort(), ["a", "c", "posted-elsewhere"]);
+  const cleared = toggleVisibleLotSelection(page, selected, false);
+  assert.deepEqual([...cleared], ["posted-elsewhere"]);
+});
+
+test("the regenerate banner stays up while lots are still running", () => {
+  assert.match(
+    aiRegenProgressText({ total: 4, started: 4, finished: 1, phase: "running", message: "" }),
+    /4 lots.*1 finished, 3 still running/
+  );
+  assert.equal(
+    aiRegenProgressText({
+      total: 4,
+      started: 4,
+      finished: 4,
+      phase: "done",
+      message: "AI finished on 4 lots."
+    }),
+    "AI finished on 4 lots."
+  );
 });
