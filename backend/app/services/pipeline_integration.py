@@ -68,6 +68,12 @@ def _sync_pipeline_env_from_settings() -> None:
     """Ensure the isolated pipeline reads the same model knobs as the app."""
     os.environ["GEMINI_FLASH_MODEL"] = settings.gemini_flash_model
     os.environ["GEMINI_PRO_MODEL"] = settings.gemini_pro_model
+    listing_model = getattr(settings, "gemini_model", "")
+    if isinstance(listing_model, str) and listing_model.strip():
+        os.environ["GEMINI_MODEL"] = listing_model.strip()
+    cache_friendly = getattr(settings, "gemini_cache_friendly_prompts", True)
+    if isinstance(cache_friendly, bool):
+        os.environ["GEMINI_CACHE_FRIENDLY_PROMPTS"] = "1" if cache_friendly else "0"
     os.environ["LISTING_FLASH_MAX_FRAMES"] = str(settings.listing_flash_max_frames)
     os.environ["BRAND_PRO_MAX_LABEL_FRAMES"] = str(settings.brand_pro_max_label_frames)
     os.environ["BRAND_SKIP_PRO_IF_AGREEMENT"] = "1" if settings.brand_skip_pro_if_agreement else "0"

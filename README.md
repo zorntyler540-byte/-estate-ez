@@ -18,14 +18,14 @@ Add the three images under [`docs/screenshots/`](docs/screenshots/README.md). Un
 
 ## Key features
 
-- **Gemini photo intake** — structured JSON listings (brand, model, material, condition, era, SKU) from lot photos. Flash handles triage and listing copy; Pro audits labels when Flash disagrees.
+- **Gemini photo intake** — structured JSON listings (brand, model, material, condition, era, SKU) from lot photos. `gemini-3.1-flash-lite` triages photos and writes the listing draft; `gemini-3.8-flash` writes the final listing.
 - **Estate-tape SKU reading** — colored tape / paper markers are treated as lot identity, not factory labels. Dedicated tape frames are never used as the website hero.
-- **Listing gallery planning** — a cheap Flash pass orders photos for shoppers (group → item chapters → labels → tape). Dashboard **Sort for listing** reapplies the deterministic fallback.
+- **Listing gallery planning** — a `gemini-3.1-flash-lite` pass orders photos for shoppers (group → item chapters → labels → tape). Dashboard **Sort for listing** reapplies the deterministic fallback.
 - **CT Seller / CT Bids posting** — dashboard-only publish of title, description, price, condition, and photos (SKU-tape frames omitted). Posted items are not rewritten after a lot is moved between sales.
 - **Expo field app** — native camera, short lot videos, offline SQLite queue, and sync that adopts in-flight jobs instead of re-uploading (avoids duplicate lots and a second Gemini bill). Videos are extra media; they are not sent through Gemini or CT Bids.
 - **Multi-tenant staff roles** — owner, catalogger, and client-upload logins, JWT sessions, team activity.
 - **Facebook Page posting** (optional) — connect a Page, preview, then post or schedule. Nothing publishes until an owner clicks Post/Schedule (auto-approve is off by default). Instagram / Stories / TikTok / Groups publishers are not implemented.
-- **Find groups** — Gemini Pro + Google Search for public **US** collector Facebook groups. Stores names/URLs on the lot; does not scrape members or auto-post.
+- **Find groups** — the author model (`gemini-3.8-flash` by default) plus Google Search for public **US** collector Facebook groups. Stores names/URLs on the lot; does not scrape members or auto-post.
 - **Engagement / Push queue** — scores live CT Bids snapshots into a work queue and a planned social calendar.
 - **Exports** — Markdown, JSON, CSV, inventory PDF, and hero/photo ZIPs.
 - **Object storage** — Cloudflare R2 in production (API and worker share one bucket). Local disk is the dev fallback.

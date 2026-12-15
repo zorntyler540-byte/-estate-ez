@@ -59,7 +59,8 @@ class Settings(BaseSettings):
     google_api_key: str = Field(default="", alias="GOOGLE_API_KEY")
     # Deprecated alias. Read only to copy into ``google_api_key``; call ``google_api_key()`` instead.
     deprecated_gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY", repr=False)
-    gemini_model: str = Field(default="gemini-flash-latest", alias="GEMINI_MODEL")
+    # Listing draft (first pass). Pinned id — not the gemini-flash-latest alias.
+    gemini_model: str = Field(default="gemini-3.1-flash-lite", alias="GEMINI_MODEL")
     gemini_api_version: str = Field(default="v1beta", alias="GEMINI_API_VERSION")
     # Estimated Gemini pricing used for admin analytics (USD per 1M tokens).
     # Legacy single/blended rates (kept for backward compatibility / fallback).
@@ -69,21 +70,24 @@ class Settings(BaseSettings):
     gemini_output_cost_per_million: float = Field(
         default=1.05, ge=0.0, alias="GEMINI_OUTPUT_COST_PER_MILLION"
     )
-    # Per-model rates (USD per 1M tokens). Defaults track published paid pricing.
-    # Listing Flash (`GEMINI_MODEL` = gemini-flash-latest → gemini-3.8-flash) is $0.75 in / $3.75 out.
-    # Pro is $1.25 in / $10.00 out (prompts <=200k). Override via env when Google changes pricing.
-    # Flash-tier analytics use these rates for triage + listing; listing (flash-latest) dominates cost.
+    # Fallback tier rates (USD per 1M tokens) when the model id is not in
+    # ``app.core.gemini_rates``. Analytics prefers that table, which also applies
+    # the gemini-3.8-flash increase on 2027-01-01 ($0.75/$3.75 → $1.50/$7.50).
+    # Set GEMINI_FLASH_* / GEMINI_PRO_*_COST_PER_MILLION to override the table.
+    # Flash tier = triage + listing draft (both default to gemini-3.1-flash-lite,
+    # $0.25 in / $1.50 out). Pro tier = author / final pass (gemini-3.8-flash,
+    # $0.75 / $3.75 until 2027-01-01).
     gemini_flash_input_cost_per_million: float = Field(
-        default=0.75, ge=0.0, alias="GEMINI_FLASH_INPUT_COST_PER_MILLION"
+        default=0.25, ge=0.0, alias="GEMINI_FLASH_INPUT_COST_PER_MILLION"
     )
     gemini_flash_output_cost_per_million: float = Field(
-        default=3.75, ge=0.0, alias="GEMINI_FLASH_OUTPUT_COST_PER_MILLION"
+        default=1.50, ge=0.0, alias="GEMINI_FLASH_OUTPUT_COST_PER_MILLION"
     )
     gemini_pro_input_cost_per_million: float = Field(
-        default=1.25, ge=0.0, alias="GEMINI_PRO_INPUT_COST_PER_MILLION"
+        default=0.75, ge=0.0, alias="GEMINI_PRO_INPUT_COST_PER_MILLION"
     )
     gemini_pro_output_cost_per_million: float = Field(
-        default=10.00, ge=0.0, alias="GEMINI_PRO_OUTPUT_COST_PER_MILLION"
+        default=3.75, ge=0.0, alias="GEMINI_PRO_OUTPUT_COST_PER_MILLION"
     )
     skip_tape_verify: bool = Field(default=False, alias="SKIP_TAPE_VERIFY")
     # Default is conservative: many parallel Gemini calls decode large JPEGs in RAM and trigger OOM on small hosts (e.g. Railway). Override with GEMINI_PARALLELISM=12–15 on a beefy machine.
@@ -175,9 +179,16 @@ class Settings(BaseSettings):
     worker_isolate_jobs: bool = Field(default=True, alias="WORKER_ISOLATE_JOBS")
     # Parallel CT Seller photo upload (download/resize/POST). Keep modest — unofficial API + 2 GB API RAM.
     ctseller_post_photo_workers: int = Field(default=4, ge=1, le=8, alias="CTSELLER_POST_PHOTO_WORKERS")
-    # Estate pipeline: per-photo triage + capped Pro brand audit for single-lot and batch uploads.
-    gemini_flash_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_FLASH_MODEL")
-    gemini_pro_model: str = Field(default="gemini-2.5-pro", alias="GEMINI_PRO_MODEL")
+    # Estate pipeline: per-photo triage + author pass for single-lot and batch uploads.
+    # Triage / gallery / divider. Images stay at PIPELINE_WORKING_MAX_EDGE (1280).
+    gemini_flash_model: str = Field(default="gemini-3.1-flash-lite", alias="GEMINI_FLASH_MODEL")
+    # Author / final listing pass. Pinned id — not the gemini-2.5-pro alias.
+    gemini_pro_model: str = Field(default="gemini-3.8-flash", alias="GEMINI_PRO_MODEL")
+    # Static instructions first, per-lot photos and notes last, so Gemini implicit
+    # caching can reuse the prefix. JSON schemas are unchanged. Default on.
+    gemini_cache_friendly_prompts: bool = Field(
+        default=True, alias="GEMINI_CACHE_FRIENDLY_PROMPTS"
+    )
     # After the listing author writes a description, rewrite a first sentence that
     # repeats another listing in the same sale. Default on. Does not serialize lots.
     description_opener_rewrite: bool = Field(default=True, alias="DESCRIPTION_OPENER_REWRITE")
