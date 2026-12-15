@@ -4,6 +4,7 @@ import asyncio
 import atexit
 import base64
 import json
+import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,8 @@ from app.core.lotting import (
     tape_marking_canonical,
 )
 from app.services.image_preprocess import prepare_gemini_image_file
+
+_LOG = logging.getLogger(__name__)
 
 TRANSIENT_HTTP = frozenset({429, 502, 503, 504})
 TRANSIENT_GENAI_CODES = frozenset({408, 429, 502, 503, 504})
@@ -277,6 +280,49 @@ def _ct_category_prompt_line() -> str:
     )
 
 
+_LISTING_FOCUS_NOTE = (
+    "A second image follows: high-contrast crop of colored estate lot tape. Read SKU from this crop."
+)
+_LISTING_REST_TAIL = "\nReturn JSON matching schema. Decisiveness required."
+
+
+def build_listing_contents(
+    *,
+    manifest_tag: str,
+    image_part: Any,
+    focus_part: Any | None = None,
+    include_focus_note: bool = True,
+    rest_tail: str = "",
+    cache_friendly: bool | None = None,
+) -> list[Any]:
+    """Listing-draft parts: static rules first, photo and per-lot tag last.
+
+    ``cache_friendly`` defaults to ``GEMINI_CACHE_FRIENDLY_PROMPTS`` (on).
+    Off keeps the previous order (tag line at the start of the user text, then the photo).
+    The JSON schema is not part of these parts and does not change.
+    """
+    friendly = settings.gemini_cache_friendly_prompts if cache_friendly is None else cache_friendly
+    static = _user_prompt(manifest_tag="") + (rest_tail or "")
+    tag = (manifest_tag or "").strip()
+    tag_line = f"Manifest / batch tag: {tag}" if tag else ""
+    if friendly:
+        parts: list[Any] = [static, image_part]
+        if focus_part is not None:
+            if include_focus_note:
+                parts.append(_LISTING_FOCUS_NOTE)
+            parts.append(focus_part)
+        if tag_line:
+            parts.append(tag_line)
+        return parts
+    text = _user_prompt(manifest_tag=manifest_tag) + (rest_tail or "")
+    if focus_part is not None and include_focus_note:
+        text = text + "\n" + _LISTING_FOCUS_NOTE
+    parts = [text, image_part]
+    if focus_part is not None:
+        parts.append(focus_part)
+    return parts
+
+
 def _user_prompt(*, manifest_tag: str) -> str:
     tag_line = f"Manifest / batch tag: {manifest_tag.strip()}\n" if manifest_tag.strip() else ""
     return (
@@ -460,17 +506,18 @@ def _analyze_photo_sdk_from_bytes(
     if not client: return None
     from google.genai import types as genai_types
 
-    focus_note = (
-        "\nA second image follows: high-contrast crop of colored estate lot tape. Read SKU from this crop."
+    image_part = genai_types.Part(inline_data=genai_types.Blob(mime_type=mime_type, data=image_bytes))
+    focus_part = (
+        genai_types.Part(inline_data=genai_types.Blob(mime_type="image/jpeg", data=focus_jpeg))
         if focus_jpeg
-        else ""
+        else None
     )
-    contents = [
-        _user_prompt(manifest_tag=manifest_tag) + focus_note,
-        genai_types.Part(inline_data=genai_types.Blob(mime_type=mime_type, data=image_bytes)),
-    ]
-    if focus_jpeg:
-        contents.append(genai_types.Part(inline_data=genai_types.Blob(mime_type="image/jpeg", data=focus_jpeg)))
+    contents = build_listing_contents(
+        manifest_tag=manifest_tag,
+        image_part=image_part,
+        focus_part=focus_part,
+        include_focus_note=True,
+    )
 
     config = genai_types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -485,6 +532,7 @@ def _analyze_photo_sdk_from_bytes(
         response = generate_content(
             client, model=settings.gemini_model, contents=contents, config=config
         )
+        _record_model_usage(settings.gemini_model, response)
         if response.parsed:
             row = InventoryTableEntry.model_validate(response.parsed)
             return inventory_table_entry_to_lot_payload(row)
@@ -524,7 +572,16 @@ def _generate_content(payload: dict[str, Any], timeout: int = 120) -> str | None
                 time.sleep(backoff_seconds(attempt, retry_after, base=base, cap=cap))
                 continue
             response.raise_for_status()
-            return response.json()["candidates"][0]["content"]["parts"][0]["text"]
+            body = response.json()
+            usage = body.get("usageMetadata") or body.get("usage_metadata")
+            _record_model_usage(settings.gemini_model, body)
+            try:
+                from app.core.gemini_rates import log_gemini_usage
+
+                log_gemini_usage(_LOG, settings.gemini_model, usage)
+            except Exception:
+                pass
+            return body["candidates"][0]["content"]["parts"][0]["text"]
         except GeminiRetryableError:
             raise
         except Exception as exc:
@@ -543,6 +600,17 @@ def _generate_content(payload: dict[str, Any], timeout: int = 120) -> str | None
     ) from last_exc
 
 
+def _record_model_usage(model: str, response: Any) -> None:
+    """Add one listing/tape call to the job meter. Never raises."""
+    try:
+        from app.core.gemini_rates import usage_tier_for_model
+        from pipeline.pipeline import _record_usage
+
+        _record_usage(usage_tier_for_model(model), response, model=model)
+    except Exception:
+        return
+
+
 def _analyze_photo_rest_from_bytes(
     image_bytes: bytes,
     mime_type: str,
@@ -551,11 +619,24 @@ def _analyze_photo_rest_from_bytes(
     focus_jpeg: bytes | None = None,
 ) -> dict[str, Any] | None:
     img_b64 = base64.b64encode(image_bytes).decode("utf-8")
-    prompt = _user_prompt(manifest_tag=manifest_tag) + "\nReturn JSON matching schema. Decisiveness required."
-    parts = [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": img_b64}}]
+    image_part = {"inline_data": {"mime_type": mime_type, "data": img_b64}}
+    focus_part = None
     if focus_jpeg:
-        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(focus_jpeg).decode("utf-8")}})
-    
+        focus_part = {
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(focus_jpeg).decode("utf-8"),
+            }
+        }
+    logical = build_listing_contents(
+        manifest_tag=manifest_tag,
+        image_part=image_part,
+        focus_part=focus_part,
+        include_focus_note=False,
+        rest_tail=_LISTING_REST_TAIL,
+    )
+    parts = [{"text": item} if isinstance(item, str) else item for item in logical]
+
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
@@ -653,35 +734,56 @@ def _normalize_tape_audit_reading(raw: object) -> str:
     return (tape_marking_canonical(s) or sku_digits(s) or "").strip().upper()
 
 
+_TAPE_AUDIT_BODY = (
+    "Tape may be PURPLE, LAVENDER, BLUE, bright NEON GREEN, or bright YELLOW adhesive masking/painter tape "
+    "with handwriting or print on its surface — including on a **tape roll** in the foreground. "
+    "Letter-prefix codes (e.g. MS530) count when the letters+digits are on that colored tape. "
+    "Set new_lot_from_tape false if the marking is only on a yellow MEASURING tape (inch/cm scale), ruler, "
+    "sticker, tag, or item body. "
+    "Set dedicated_tape_photo true when a colored estate tape ROLL or a tape strip with a lot "
+    "number is in the frame to mark this lot. That includes a wide shot where the roll sits "
+    "beside the items (the roll is on the table with the jewelry or the masks). That photo "
+    "STARTS the lot. Also true for a close-up of the tape alone. "
+    "Set dedicated_tape_photo false only when no tape roll and no tape strip is visible. "
+    "Set shows_merchandise true if sellable items are also visible. "
+    "Return JSON {\"new_lot_from_tape\": bool, \"lot_digits_on_tape\": string, "
+    "\"dedicated_tape_photo\": bool, \"shows_merchandise\": bool}. "
+    "lot_digits_on_tape: exact marking read from the tape (letters+digits as seen), or null if none/unreadable."
+)
+
+
+def build_tape_audit_parts(claim: str, image_part: Any, *, cache_friendly: bool | None = None) -> list[Any]:
+    """Tape-audit parts. Static rules first when caching is on; the claim stays last."""
+    friendly = settings.gemini_cache_friendly_prompts if cache_friendly is None else cache_friendly
+    extra = _tape_verify_prompt_extra()
+    image = {"inline_data": image_part} if isinstance(image_part, dict) and "mime_type" in image_part else image_part
+    if friendly:
+        rules = (
+            "Audit whether the claimed lot marking is clearly visible on estate lot tape. "
+            + _TAPE_AUDIT_BODY
+            + extra
+        )
+        return [{"text": rules}, image, {"text": f"Claimed lot marking: {claim!r}"}]
+    legacy = (
+        f"Audit: Is the lot marking {claim!r} clearly visible on estate lot tape? "
+        + _TAPE_AUDIT_BODY
+        + extra
+    )
+    return [{"text": legacy}, image]
+
+
 def _classify_tape_frame_inner(photo_path: Path, claimed_marking: str) -> tuple[bool, bool, bool] | None:
     claim = (claimed_marking or "").strip()
     if not claim:
         return None
-    prompt = (
-        f"Audit: Is the lot marking {claim!r} clearly visible on estate lot tape? "
-        "Tape may be PURPLE, LAVENDER, BLUE, bright NEON GREEN, or bright YELLOW adhesive masking/painter tape "
-        "with handwriting or print on its surface — including on a **tape roll** in the foreground. "
-        "Letter-prefix codes (e.g. MS530) count when the letters+digits are on that colored tape. "
-        "Set new_lot_from_tape false if the marking is only on a yellow MEASURING tape (inch/cm scale), ruler, "
-        "sticker, tag, or item body. "
-        "Set dedicated_tape_photo true when a colored estate tape ROLL or a tape strip with a lot "
-        "number is in the frame to mark this lot. That includes a wide shot where the roll sits "
-        "beside the items (the roll is on the table with the jewelry or the masks). That photo "
-        "STARTS the lot. Also true for a close-up of the tape alone. "
-        "Set dedicated_tape_photo false only when no tape roll and no tape strip is visible. "
-        "Set shows_merchandise true if sellable items are also visible. "
-        "Return JSON {\"new_lot_from_tape\": bool, \"lot_digits_on_tape\": string, "
-        "\"dedicated_tape_photo\": bool, \"shows_merchandise\": bool}. "
-        "lot_digits_on_tape: exact marking read from the tape (letters+digits as seen), or null if none/unreadable."
-    )
-    prompt = prompt + _tape_verify_prompt_extra()
     img_bytes, mime = prepare_gemini_image_file(
         photo_path,
         max_edge=settings.triage_image_max_edge,
         quality=settings.gemini_jpeg_quality,
     )
+    image = {"mime_type": mime, "data": base64.b64encode(img_bytes).decode("utf-8")}
     payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": base64.b64encode(img_bytes).decode("utf-8")}}]}]
+        "contents": [{"parts": build_tape_audit_parts(claim, image)}]
     }
     text = _generate_content(payload)
     if not text: return None

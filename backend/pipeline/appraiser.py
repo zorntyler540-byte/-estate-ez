@@ -10,11 +10,11 @@ from google.genai import types
 from app.services.ctseller_categories import ct_categories_for_ai
 from pipeline.gemini_schema import pydantic_model_to_gemini_schema
 from pipeline.pipeline import (
-    GEMINI_PRO_MODEL,
     _detect_mime_type,
     _get_client,
     _image_part,
     _maybe_downscale,
+    current_gemini_pro_model,
 )
 from pipeline.schemas import AppraisalCheckResult
 
@@ -79,7 +79,7 @@ def run_appraisal_research(
 
     response = generate_content(
         client,
-        model=GEMINI_PRO_MODEL,
+        model=current_gemini_pro_model(),
         contents=parts,
         config=config,
     )
@@ -118,7 +118,7 @@ def run_appraisal_structure(
 
     response = generate_content(
         client,
-        model=GEMINI_PRO_MODEL,
+        model=current_gemini_pro_model(),
         contents=parts,
         config=config,
     )

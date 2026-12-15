@@ -406,6 +406,12 @@ def generate_content(client: Any, *, model: str, contents: Any, config: Any = No
                         model=model, contents=contents, config=config, **kwargs
                     )
             record_model_tokens(model, _call_tokens(response))
+            try:
+                from app.core.gemini_rates import log_gemini_usage
+
+                log_gemini_usage(_LOG, model, getattr(response, "usage_metadata", None))
+            except Exception:
+                _LOG.debug("Gemini usage log failed", exc_info=True)
             return response
         except GeminiRetryableError:
             raise

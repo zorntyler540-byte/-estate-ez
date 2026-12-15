@@ -75,8 +75,17 @@ def test_flash_listing_text_token_budget() -> None:
 
 
 def test_listing_cost_rates_and_token_estimate() -> None:
-    assert settings.gemini_flash_input_cost_per_million == 0.75
-    assert settings.gemini_flash_output_cost_per_million == 3.75
+    # Flash tier is gemini-3.1-flash-lite. The 3.8 Flash author rate (and the
+    # 2027-01-01 increase) lives in app.core.gemini_rates.
+    assert settings.gemini_model == "gemini-3.1-flash-lite"
+    assert settings.gemini_flash_model == "gemini-3.1-flash-lite"
+    assert settings.gemini_pro_model == "gemini-3.8-flash"
+    assert settings.gemini_flash_input_cost_per_million == 0.25
+    assert settings.gemini_flash_output_cost_per_million == 1.50
+    assert settings.gemini_pro_input_cost_per_million == 0.75
+    assert settings.gemini_pro_output_cost_per_million == 3.75
+    assert settings.pipeline_working_max_edge == 1280
+    assert settings.gemini_cache_friendly_prompts is True
     assert EST_PIPELINE_LISTING_INPUT == 5500
 
 

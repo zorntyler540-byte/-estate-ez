@@ -47,7 +47,7 @@ def _read_int_env(name: str, default: int) -> int:
 # Markdown Description column: max chars (0 = no truncation). Default 20000.
 REPORT_DESC_MAX_CHARS = _read_int_env("REPORT_DESC_MAX_CHARS", 20000)
 # Model IDs change; if you get 404, run: python main.py --list-models
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
 API_VERSION = os.environ.get("GEMINI_API_VERSION", "v1beta").strip().strip("/")
 
 

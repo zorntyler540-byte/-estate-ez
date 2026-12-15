@@ -1,6 +1,6 @@
 """Listing-description openers: varied auction hooks, then a per-sale check.
 
-The listing author (``GEMINI_PRO_MODEL``, currently gemini-2.5-pro) keeps a
+The listing author (``GEMINI_PRO_MODEL``, currently gemini-3.8-flash) keeps a
 warm, salesy first sentence. A stock hook such as "Add a touch…" is fine once.
 After it writes, we compare that opening with descriptions already stored for
 the same sale. A repeat — the same first few words, or a stock phrase already
@@ -329,13 +329,12 @@ def listing_author_model() -> str:
     """Listing-author model id, read at call time.
 
     ``run_single_lot_pipeline`` copies ``settings.gemini_pro_model`` into
-    ``GEMINI_PRO_MODEL`` before the check. A 2.5 Pro id that Google serves as a
-    3.x model is still just this string.
+    ``GEMINI_PRO_MODEL`` before the check. The pinned default is gemini-3.8-flash.
     """
     configured = os.environ.get("GEMINI_PRO_MODEL", "").strip()
     if configured:
         return configured
-    return (settings.gemini_pro_model or "gemini-2.5-pro").strip() or "gemini-2.5-pro"
+    return (settings.gemini_pro_model or "gemini-3.8-flash").strip() or "gemini-3.8-flash"
 
 
 def build_opener_rewrite_config() -> Any:
@@ -429,14 +428,17 @@ def _sentence_from_response(response: Any) -> str:
 
 
 def _usage_tier(model: str) -> str:
-    return "pro" if "pro" in (model or "").lower() else "flash"
+    """Author rewrites bill on the pro meter, including when the model is 3.8 Flash."""
+    from app.core.gemini_rates import usage_tier_for_model
+
+    return usage_tier_for_model(model)
 
 
 def _default_generate(*, model: str, contents: str, config: Any) -> Any:
     from pipeline.pipeline import _gemini_generate, _record_usage
 
     response = _gemini_generate(model, contents, config)
-    _record_usage(_usage_tier(model), response)
+    _record_usage(_usage_tier(model), response, model=model)
     return response
 
 

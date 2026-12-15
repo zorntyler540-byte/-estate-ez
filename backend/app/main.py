@@ -1806,7 +1806,7 @@ def admin_analytics(
 ) -> AdminUsageSummaryOut:
     _require_master_admin(current)
     # Pipeline token model (mirror of app.services.pipeline_integration estimate constants):
-    # Flash triage runs per photo; a Flash listing pass and a Pro author pass run per finished lot.
+    # Triage runs per photo; a listing draft and an author pass run per finished lot.
     from app.services.pipeline_integration import (
         EST_PIPELINE_INPUT_TOKENS_PER_PHOTO,
         EST_PIPELINE_LISTING_INPUT,
@@ -1816,10 +1816,25 @@ def admin_analytics(
         EST_PIPELINE_PRO_OUTPUT,
     )
 
-    flash_in_rate = float(settings.gemini_flash_input_cost_per_million)
-    flash_out_rate = float(settings.gemini_flash_output_cost_per_million)
-    pro_in_rate = float(settings.gemini_pro_input_cost_per_million)
-    pro_out_rate = float(settings.gemini_pro_output_cost_per_million)
+    from app.core.gemini_rates import effective_tier_rates
+
+    # Flash meter = triage + listing draft (priced at GEMINI_FLASH_MODEL; both
+    # default to gemini-3.1-flash-lite). Pro meter = author / final pass
+    # (GEMINI_PRO_MODEL, default gemini-3.8-flash, dated increase 2027-01-01).
+    flash_in_rate, flash_out_rate = effective_tier_rates(
+        settings.gemini_flash_model,
+        input_env="GEMINI_FLASH_INPUT_COST_PER_MILLION",
+        output_env="GEMINI_FLASH_OUTPUT_COST_PER_MILLION",
+        fallback_input=float(settings.gemini_flash_input_cost_per_million),
+        fallback_output=float(settings.gemini_flash_output_cost_per_million),
+    )
+    pro_in_rate, pro_out_rate = effective_tier_rates(
+        settings.gemini_pro_model,
+        input_env="GEMINI_PRO_INPUT_COST_PER_MILLION",
+        output_env="GEMINI_PRO_OUTPUT_COST_PER_MILLION",
+        fallback_input=float(settings.gemini_pro_input_cost_per_million),
+        fallback_output=float(settings.gemini_pro_output_cost_per_million),
+    )
 
     def _cost(tokens: int, rate_per_million: float) -> float:
         return (tokens / 1_000_000.0) * rate_per_million

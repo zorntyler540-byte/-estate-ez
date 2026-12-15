@@ -254,8 +254,9 @@ class ProcessingJob(Base):
     failed_photos: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     est_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     est_output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    # Actual Gemini token usage captured from response.usage_metadata, split by model tier so cost
-    # can be priced exactly (Flash = triage/listing, Pro = author). 0 for jobs cataloged before metering.
+    # Actual Gemini token usage captured from response.usage_metadata, split by stage so cost
+    # can be priced (flash = triage + listing draft, pro = author / final pass). Cached token
+    # counts are logged, not stored. 0 for jobs cataloged before metering.
     actual_flash_input_tokens: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False, server_default="0"
     )

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -32,10 +33,67 @@ from pipeline.schemas import (
     VerifiedAndPricedItem,
 )
 
-# --- Environment knobs (Section 10) — read directly; no app.config import ---
+# --- Environment knobs (Section 10) — live reads; app.config is imported lazily ---
 
-GEMINI_FLASH_MODEL = os.environ.get("GEMINI_FLASH_MODEL", "gemini-2.5-flash")
-GEMINI_PRO_MODEL = os.environ.get("GEMINI_PRO_MODEL", "gemini-2.5-pro")
+_LOG = logging.getLogger(__name__)
+
+DEFAULT_GEMINI_FLASH_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_GEMINI_PRO_MODEL = "gemini-3.8-flash"
+
+
+def cache_friendly_prompts_enabled() -> bool:
+    """Shared instructions first, per-lot photos and notes last.
+
+    Gemini implicit caching reuses an identical request prefix. JSON response
+    schemas stay the same; only part order changes. Default on.
+    ``GEMINI_CACHE_FRIENDLY_PROMPTS=0`` (false/no/off) restores the previous order.
+    """
+    raw = os.environ.get("GEMINI_CACHE_FRIENDLY_PROMPTS")
+    if raw is not None and str(raw).strip() != "":
+        return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    try:
+        from app.config import settings
+
+        return bool(settings.gemini_cache_friendly_prompts)
+    except Exception:
+        return True
+
+
+def current_gemini_flash_model() -> str:
+    """Triage, gallery-order, and divider model (``GEMINI_FLASH_MODEL``)."""
+    raw = os.environ.get("GEMINI_FLASH_MODEL", "").strip()
+    if raw:
+        return raw
+    try:
+        from app.config import settings
+
+        configured = (getattr(settings, "gemini_flash_model", "") or "").strip()
+        if configured:
+            return configured
+    except Exception:
+        pass
+    return DEFAULT_GEMINI_FLASH_MODEL
+
+
+def current_gemini_pro_model() -> str:
+    """Author / final listing model (``GEMINI_PRO_MODEL``)."""
+    raw = os.environ.get("GEMINI_PRO_MODEL", "").strip()
+    if raw:
+        return raw
+    try:
+        from app.config import settings
+
+        configured = (getattr(settings, "gemini_pro_model", "") or "").strip()
+        if configured:
+            return configured
+    except Exception:
+        pass
+    return DEFAULT_GEMINI_PRO_MODEL
+
+
+# Import-time snapshot. Call sites that must follow settings use the functions above.
+GEMINI_FLASH_MODEL = current_gemini_flash_model()
+GEMINI_PRO_MODEL = current_gemini_pro_model()
 LISTING_FLASH_MAX_FRAMES = max(1, int(os.environ.get("LISTING_FLASH_MAX_FRAMES", "5")))
 DIMENSION_FLASH_MAX_FRAMES = max(1, int(os.environ.get("DIMENSION_FLASH_MAX_FRAMES", "3")))
 BRAND_PRO_MAX_LABEL_FRAMES = max(1, int(os.environ.get("BRAND_PRO_MAX_LABEL_FRAMES", "4")))
@@ -56,9 +114,11 @@ _usage_lock = threading.Lock()
 _usage_state: dict[str, int] = {
     "flash_input": 0,
     "flash_output": 0,
+    "flash_cached": 0,
     "flash_calls": 0,
     "pro_input": 0,
     "pro_output": 0,
+    "pro_cached": 0,
     "pro_calls": 0,
 }
 
@@ -69,18 +129,33 @@ def reset_usage_counters() -> None:
             _usage_state[key] = 0
 
 
-def _record_usage(tier: str, response: Any) -> None:
-    """Add one call's real token usage to the tier counter (best-effort; never raises)."""
+def _record_usage(tier: str, response: Any, model: str = "") -> None:
+    """Add one call's real token usage to the tier counter (best-effort; never raises).
+
+    ``cached_content_token_count`` is accumulated on ``{tier}_cached``. It is a
+    subset of the prompt count and is not subtracted from the billed input total.
+    """
     try:
+        from app.core.gemini_rates import usage_counts
+
         meta = getattr(response, "usage_metadata", None)
+        if isinstance(response, dict) and meta is None:
+            meta = response.get("usageMetadata") or response.get("usage_metadata")
         if meta is None:
             return
-        inp = int(getattr(meta, "prompt_token_count", 0) or 0)
-        out = int(getattr(meta, "candidates_token_count", 0) or 0)
+        inp, out, cached = usage_counts(meta)
         with _usage_lock:
             _usage_state[f"{tier}_input"] += inp
             _usage_state[f"{tier}_output"] += out
+            _usage_state[f"{tier}_cached"] = _usage_state.get(f"{tier}_cached", 0) + cached
             _usage_state[f"{tier}_calls"] += 1
+        if model:
+            _LOG.debug(
+                "Gemini usage recorded model=%s tier=%s cached_tokens=%s",
+                model,
+                tier,
+                cached,
+            )
     except Exception:
         pass
 
@@ -187,6 +262,17 @@ def _detect_mime_type(img_bytes: bytes) -> str:
     return "image/jpeg"
 
 
+def _active_triage_max_edge() -> int:
+    """Long-edge cap for triage bytes. ``_sync_pipeline_env_from_settings`` writes 1280."""
+    raw = os.environ.get("TRIAGE_IMAGE_MAX_EDGE", "").strip()
+    if raw:
+        try:
+            return max(256, int(raw))
+        except ValueError:
+            pass
+    return TRIAGE_IMAGE_MAX_EDGE
+
+
 def _maybe_downscale(img_bytes: bytes, mime_type: str, *, max_edge: int | None = None) -> tuple[bytes, str]:
     """Bound payload size without importing production image_preprocess."""
     try:
@@ -194,7 +280,7 @@ def _maybe_downscale(img_bytes: bytes, mime_type: str, *, max_edge: int | None =
     except ImportError:
         return img_bytes, mime_type
 
-    limit = max_edge if max_edge is not None else TRIAGE_IMAGE_MAX_EDGE
+    limit = max_edge if max_edge is not None else _active_triage_max_edge()
     try:
         with Image.open(io.BytesIO(img_bytes)) as im:
             im = im.convert("RGB")
@@ -287,18 +373,29 @@ Rules:
   Samsung tablet). Never treat the on-screen picture content as the sellable item, and never copy on-screen photo
   content into brand_text unless it is the device's own UI text identifying the device.
 
-The preceding image filename is: {filename}
 """
+
+# Kept so the long rules stay one identical prefix. The filename line is appended
+# after the image (it says "preceding image").
+TRIAGE_STATIC_PROMPT = TRIAGE_USER_PROMPT
+
+
+def triage_filename_line(filename: str) -> str:
+    return f"The preceding image filename is: {filename}"
+
+
+def build_triage_parts(filename: str, image_part: Any) -> list[Any]:
+    """Static rules, then the photo, then the filename — or the legacy image-first order."""
+    filename_line = triage_filename_line(filename)
+    if cache_friendly_prompts_enabled():
+        return [TRIAGE_STATIC_PROMPT, image_part, filename_line]
+    return [image_part, f"{TRIAGE_STATIC_PROMPT}\n{filename_line}"]
 
 
 def triage_single_photo(filename: str, img_bytes: bytes) -> dict[str, Any]:
     """Stage 1: one light Flash call per file (order-independent)."""
     payload_bytes, mime_type = _maybe_downscale(img_bytes, _detect_mime_type(img_bytes))
-
-    parts: list[Any] = [
-        _image_part(payload_bytes, mime_type),
-        TRIAGE_USER_PROMPT.format(filename=filename),
-    ]
+    parts = build_triage_parts(filename, _image_part(payload_bytes, mime_type))
 
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -307,8 +404,9 @@ def triage_single_photo(filename: str, img_bytes: bytes) -> dict[str, Any]:
         temperature=0.1,
     )
 
-    response = _gemini_generate(GEMINI_FLASH_MODEL, parts, config)
-    _record_usage("flash", response)
+    model = current_gemini_flash_model()
+    response = _gemini_generate(model, parts, config)
+    _record_usage("flash", response, model=model)
 
     if response.parsed is not None:
         row = PhotoTriageResult.model_validate(response.parsed)
@@ -336,9 +434,21 @@ same kind of items or different ones).
   merchandise.
 - is_lot_separator: true when shows_merchandise is false and the CANDIDATE looks like a separator shot. A close-up
   or blurry frame of the same item seen in BEFORE/AFTER is not a separator.
-
-CANDIDATE filename: {filename}
 """
+
+DIVIDER_STATIC_PROMPT = DIVIDER_USER_PROMPT
+
+
+def divider_filename_line(filename: str) -> str:
+    return f"CANDIDATE filename: {filename}"
+
+
+def build_divider_parts(filename: str, labeled_images: list[Any]) -> list[Any]:
+    """Static rules first, then labelled thumbs, then the candidate filename."""
+    filename_line = divider_filename_line(filename)
+    if cache_friendly_prompts_enabled():
+        return [DIVIDER_STATIC_PROMPT, *labeled_images, filename_line]
+    return [*labeled_images, f"{DIVIDER_STATIC_PROMPT}\n{filename_line}"]
 
 
 def check_lot_divider(
@@ -348,13 +458,13 @@ def check_lot_divider(
     after: bytes | None = None,
 ) -> bool | None:
     """One small Flash call over [before, candidate, after] thumbs. None when the call fails."""
-    parts: list[Any] = []
+    labeled: list[Any] = []
     for label, data in (("BEFORE", before), ("CANDIDATE", candidate), ("AFTER", after)):
         if not data:
             continue
         payload, mime = _maybe_downscale(data, _detect_mime_type(data), max_edge=512)
-        parts.extend([f"{label}:", _image_part(payload, mime)])
-    parts.append(DIVIDER_USER_PROMPT.format(filename=filename))
+        labeled.extend([f"{label}:", _image_part(payload, mime)])
+    parts = build_divider_parts(filename, labeled)
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=pydantic_model_to_gemini_schema(LotDividerCheck),
@@ -362,8 +472,9 @@ def check_lot_divider(
         temperature=0.0,
     )
     try:
-        response = _gemini_generate(GEMINI_FLASH_MODEL, parts, config)
-        _record_usage("flash", response)
+        model = current_gemini_flash_model()
+        response = _gemini_generate(model, parts, config)
+        _record_usage("flash", response, model=model)
         if response.parsed is not None:
             row = LotDividerCheck.model_validate(response.parsed)
         elif response.text:
@@ -394,13 +505,26 @@ Return **every filename exactly once** in shopper listing order:
 5. Dedicated SKU tape last (photo_role tape).
 
 Set shows_whole_lot true only on real group frames. Use a stable distinct_item_id per object (e.g. EAGLE, FISH).
-
-Stage-1 hint JSON:
-{hints}
-
-Filenames in capture order:
-{filenames}
 """
+
+GALLERY_STATIC_PROMPT = GALLERY_USER_PROMPT
+
+
+def gallery_variable_block(hints: list[dict[str, Any]], names: list[str]) -> str:
+    return (
+        "Stage-1 hint JSON:\n"
+        f"{json.dumps(hints, indent=2)}\n\n"
+        "Filenames in capture order:\n"
+        f"{json.dumps(names)}\n"
+    )
+
+
+def build_gallery_text_parts(hints: list[dict[str, Any]], names: list[str]) -> list[str]:
+    """Static sort rules first; per-lot hints and filenames after that prefix."""
+    variable = gallery_variable_block(hints, names)
+    if cache_friendly_prompts_enabled():
+        return [GALLERY_STATIC_PROMPT, variable]
+    return [f"{GALLERY_STATIC_PROMPT}\n{variable}"]
 
 
 def complete_listing_order(wanted: list[str], known: list[str]) -> list[str]:
@@ -492,12 +616,7 @@ def plan_listing_gallery(
             }
         )
 
-    parts: list[Any] = [
-        GALLERY_USER_PROMPT.format(
-            hints=json.dumps(hints, indent=2),
-            filenames=json.dumps(names),
-        )
-    ]
+    parts: list[Any] = list(build_gallery_text_parts(hints, names))
     for filename in names:
         payload_bytes, mime_type = _maybe_downscale(
             user_images_dict[filename],
@@ -513,8 +632,9 @@ def plan_listing_gallery(
         system_instruction=GALLERY_SYSTEM_INSTRUCTION,
         temperature=0.1,
     )
-    response = _gemini_generate(GEMINI_FLASH_MODEL, parts, config)
-    _record_usage("flash", response)
+    model = current_gemini_flash_model()
+    response = _gemini_generate(model, parts, config)
+    _record_usage("flash", response, model=model)
 
     if response.parsed is not None:
         plan = ListingGalleryPlan.model_validate(response.parsed)
@@ -1300,13 +1420,17 @@ def run_brand_audit_pro(
             "(brand, model, material, era, nicknames). No unaffiliated luxury-brand bait.\n"
         )
 
-    parts: list[Any] = [
-        task_block
-        + f"{valuation_block}"
-        + f"{ocr_block}"
-        + f"{listing_block}\n\n"
-        + f"Flash triage draft JSON:\n{json.dumps(flash_item_draft_json, indent=2)}",
-    ]
+    static_text = task_block + valuation_block
+    variable_text = (
+        f"{ocr_block}{listing_block}\n\n"
+        f"Flash triage draft JSON:\n{json.dumps(flash_item_draft_json, indent=2)}"
+    )
+    # Static task first so the author prefix matches across lots; OCR, the draft,
+    # and photos stay at the end. Flag off keeps the previous single text part.
+    if cache_friendly_prompts_enabled():
+        parts: list[Any] = [static_text, variable_text]
+    else:
+        parts = [static_text + variable_text]
 
     for filename, img_bytes in item_specific_images_dict.items():
         mime_type = _detect_mime_type(img_bytes)
@@ -1330,8 +1454,9 @@ def run_brand_audit_pro(
         config_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
     config = types.GenerateContentConfig(**config_kwargs)
 
-    response = _gemini_generate(GEMINI_PRO_MODEL, parts, config)
-    _record_usage("pro", response)
+    model = current_gemini_pro_model()
+    response = _gemini_generate(model, parts, config)
+    _record_usage("pro", response, model=model)
 
     if response.text:
         manifest = FullyAuditedManifest.model_validate(json.loads(response.text))

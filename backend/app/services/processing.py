@@ -1579,6 +1579,17 @@ def _process_job_body(
         job.actual_flash_output_tokens = int(snap.get("flash_output", 0))
         job.actual_pro_input_tokens = int(snap.get("pro_input", 0))
         job.actual_pro_output_tokens = int(snap.get("pro_output", 0))
+        _LOG.info(
+            "Gemini usage job_id=%s flash_input=%s flash_output=%s flash_cached=%s "
+            "pro_input=%s pro_output=%s pro_cached=%s",
+            job.id,
+            job.actual_flash_input_tokens,
+            job.actual_flash_output_tokens,
+            int(snap.get("flash_cached", 0)),
+            job.actual_pro_input_tokens,
+            job.actual_pro_output_tokens,
+            int(snap.get("pro_cached", 0)),
+        )
         db.commit()
     except Exception:  # noqa: BLE001
         _LOG.exception("persist actual token usage failed job_id=%s", job.id)
