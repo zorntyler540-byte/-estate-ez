@@ -527,3 +527,20 @@ def test_load_sale_descriptions_reads_other_lots_in_the_sale(tmp_path: Path) -> 
         "Oak dresser with a mirrored back.",
     }
     db.close()
+
+
+def test_unidentified_item_keeps_its_review_sentence() -> None:
+    def boom(**_kwargs):
+        raise AssertionError("opener rewrite should not run")
+
+    text = "These photos do not show a clear sellable item. Review the pictures before posting."
+    assert (
+        maybe_rewrite_description_opener(
+            text,
+            title="Unidentified item",
+            sibling_descriptions=["Add a touch of classic sparkle to your look."],
+            enabled=True,
+            generate=boom,
+        )
+        == text
+    )
