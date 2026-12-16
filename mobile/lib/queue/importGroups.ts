@@ -184,3 +184,20 @@ export function groupStartKeys(groups: readonly ImportGroup[]): Set<string> {
 export function importCapturedAt(pick: ImportPick, position: number, importStartedAt: number): number {
   return pick.takenAt ?? importStartedAt + position;
 }
+
+/**
+ * How many camera-roll photos can still join a website lot.
+ * ``existingOnLot`` is the count already on the listing. ``pendingOnPhone`` is shots
+ * saved on this phone that have not uploaded yet (they are not in ``existingOnLot``).
+ */
+export function photosThatFitOnLot(
+  existingOnLot: number,
+  pendingOnPhone: number,
+  picked: number,
+  cap: number = CTBIDS_MAX_PHOTOS_PER_LOT
+): { take: number; overCap: number } {
+  const room = Math.max(0, cap - Math.max(0, existingOnLot) - Math.max(0, pendingOnPhone));
+  const n = Math.max(0, picked);
+  const take = Math.min(n, room);
+  return { take, overCap: n - take };
+}

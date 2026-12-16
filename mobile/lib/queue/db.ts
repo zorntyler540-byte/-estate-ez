@@ -246,6 +246,37 @@ export async function findOpenAppendDraft(lotId: string): Promise<LotDraft | nul
   return row ? getLotDraft(String(row.id)) : null;
 }
 
+/**
+ * Add-photos session that is not mid-upload. New camera-roll shots join this draft so a
+ * second tap does not start a parallel upload of the same lot.
+ */
+export async function findReusableAppendDraft(lotId: string): Promise<LotDraft | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ id: string }>(
+    `SELECT id FROM lot_drafts
+     WHERE append_lot_id = ? AND archived_at IS NULL AND status IN ('draft', 'queued', 'failed')
+     ORDER BY updated_at DESC LIMIT 1`,
+    [lotId]
+  );
+  return row ? getLotDraft(String(row.id)) : null;
+}
+
+/** Still photos on this phone for a website lot that have not reached the server yet. */
+export async function countUnsentAppendImages(lotId: string): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ c: number }>(
+    `SELECT COUNT(*) AS c
+     FROM lot_photos p
+     JOIN lot_drafts d ON d.id = p.draft_id
+     WHERE d.append_lot_id = ?
+       AND d.archived_at IS NULL
+       AND IFNULL(p.media_kind, 'image') != 'video'
+       AND IFNULL(p.uploaded, 0) = 0`,
+    [lotId]
+  );
+  return Number(row?.c ?? 0);
+}
+
 export async function addPhotoToDraft(
   draftId: string,
   fileUri: string,

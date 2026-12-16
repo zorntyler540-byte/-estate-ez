@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import "react-native-reanimated";
 import { StatusBar } from "expo-status-bar";
 
+import { HeaderBackButton } from "@/components/HeaderBackButton";
 import { ReleaseNoteModal } from "@/components/ReleaseNoteModal";
 import { fetchLatestReleaseNote } from "@/lib/api";
 import { getAppValue, setAppValue } from "@/lib/queue/db";
@@ -137,7 +138,14 @@ function RootNav() {
           name="capture-session"
           options={{ headerShown: false, presentation: "fullScreenModal", animation: "fade" }}
         />
-        <Stack.Screen name="lot/[id]" options={{ title: "Lot" }} />
+        <Stack.Screen
+          name="lot/[id]"
+          options={{
+            title: "Lot",
+            headerBackVisible: false,
+            headerLeft: () => <HeaderBackButton />
+          }}
+        />
       </Stack>
     </ThemeProvider>
   );

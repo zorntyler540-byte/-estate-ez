@@ -5,8 +5,24 @@ import { Platform } from "react-native";
 
 import { UPLOAD_MAX_EDGE_PX } from "../uploadPrepare";
 import { mapPool } from "../uploadPool";
-import { addPhotoToDraft, createImportDraft, deleteLotDraft, discardStaleImports, finishImportDraft } from "./db";
-import { exifTakenAtMs, IMPORT_MAX_PICKS, importCapturedAt, type ImportPick } from "./importGroups";
+import {
+  addPhotoToDraft,
+  countUnsentAppendImages,
+  createAppendDraft,
+  createImportDraft,
+  deleteLotDraft,
+  discardStaleImports,
+  findReusableAppendDraft,
+  finishImportDraft,
+  requeueDraft
+} from "./db";
+import {
+  exifTakenAtMs,
+  IMPORT_MAX_PICKS,
+  importCapturedAt,
+  photosThatFitOnLot,
+  type ImportPick
+} from "./importGroups";
 
 /** Lots copied at once (one photo each). Native re-encodes are heavy; Sync may be running too. */
 const IMPORT_LOTS_AT_ONCE = 2;
@@ -158,4 +174,72 @@ export async function importLots(opts: {
     }
   });
   return { lotsQueued, photosCopied, photosSkipped };
+}
+
+export type AppendRollOutcome = {
+  added: number;
+  /** Photos the phone could not open (iCloud-only originals offline, unsupported format). */
+  skipped: number;
+  /** Picks left out so the listing stays at 40 photos. */
+  overCap: number;
+  /** Set when copying stopped early (the phone is out of space). Photos already copied are queued. */
+  stopped: string | null;
+};
+
+/**
+ * Copy camera-roll photos onto an existing website lot. They land in the same Add photos
+ * draft the camera uses, then that draft is queued for Sync. This does not start a new catalog job.
+ */
+export async function appendCameraRollToLot(opts: {
+  saleId: string;
+  saleName: string | null;
+  lotId: string;
+  label: string | null;
+  existingPhotoCount: number;
+  picks: ImportPick[];
+}): Promise<AppendRollOutcome> {
+  const pending = await countUnsentAppendImages(opts.lotId);
+  const fit = photosThatFitOnLot(opts.existingPhotoCount, pending, opts.picks.length);
+  if (!fit.take) {
+    return { added: 0, skipped: 0, overCap: fit.overCap, stopped: null };
+  }
+  const chosen = opts.picks.slice(0, fit.take);
+  const open = await findReusableAppendDraft(opts.lotId);
+  const draftId =
+    open?.id ??
+    (await createAppendDraft({
+      saleId: opts.saleId,
+      saleName: opts.saleName,
+      lotId: opts.lotId,
+      label: opts.label
+    }));
+  const created = !open;
+  const startedAt = Date.now();
+  let added = 0;
+  let skipped = 0;
+  let stopped: string | null = null;
+  try {
+    for (let i = 0; i < chosen.length; i++) {
+      const pick = chosen[i]!;
+      try {
+        const uri = await copyIntoLot(draftId, pick, i);
+        await addPhotoToDraft(draftId, uri, "image", { capturedAt: importCapturedAt(pick, i, startedAt) });
+        added += 1;
+        await removePickerCopy(pick.uri);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (/no space|ENOSPC|disk full/i.test(message)) {
+          stopped = "This phone is out of space. Free some room, then choose the rest.";
+          break;
+        }
+        skipped += 1;
+      }
+    }
+    if (added) await requeueDraft(draftId, "queued");
+    else if (created) await deleteLotDraft(draftId);
+  } catch (e) {
+    if (created && !added) await deleteLotDraft(draftId).catch(() => undefined);
+    throw e;
+  }
+  return { added, skipped, overCap: fit.overCap, stopped };
 }
